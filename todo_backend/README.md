@@ -9,9 +9,46 @@ The service and the database run in the namespace `project`.
 
 - `GET /todos`: returns the list of todos as JSON, for example `["Learn Kubernetes"]`.
 - `POST /todos`: creates a new todo from a form field `todo`, then redirects the browser to `REDIRECT_URL` with status 303.
-  Requests with an empty todo or a todo longer than `TODO_MAX_LENGTH` are rejected with status 400.
+  Requests with an empty todo or a todo longer than `TODO_MAX_LENGTH` (140) are rejected with status 400.
 
 If the database is not reachable, both endpoints respond with status 503.
+
+## Logging
+
+Every todo sent to the backend is logged to stdout in logfmt format (`key=value`), so it can be collected by Alloy and searched in Grafana through Loki.
+
+| Event | Level | When |
+|---|---|---|
+| `event=todo_received` | INFO | Every todo sent to `POST /todos` |
+| `event=todo_rejected reason=empty` | WARNING | The todo is empty |
+| `event=todo_rejected reason=too_long` | WARNING | The todo is longer than `TODO_MAX_LENGTH` |
+| `event=todo_created` | INFO | The todo was saved, with its database `id` |
+| `event=database_error` | ERROR | The database could not be reached |
+| `event=http_request` | INFO | Every HTTP request |
+
+Long todos are shortened to 50 characters in the logs.
+
+Example:
+
+```
+2026-12-02 03:30:00,123 level=WARNING event=todo_rejected reason=too_long length=141 max=140 todo="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..."
+```
+
+### Search in Grafana
+
+In Grafana, open Explore, select the Loki data source and use:
+
+```
+{namespace="project"} |= "event=todo_"
+```
+
+Only rejected todos:
+
+```
+{namespace="project"} | logfmt | event="todo_rejected"
+```
+
+![Rejected todos in Grafana](grafana-rejected-todos.png)
 
 ## Database
 
@@ -56,13 +93,6 @@ PGHOST=localhost PGUSER=postgres PGDATABASE=postgres PGPASSWORD=secret \
 python main.py
 ```
 
-In another terminal:
-
-```bash
-curl -i -X POST -d "todo=Learn Kubernetes" localhost:3000/todos
-curl localhost:3000/todos
-```
-
 Stop the database afterwards:
 
 ```bash
@@ -72,8 +102,8 @@ docker stop todo-db
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/todo-backend:2.8 .
-docker push patrick11211/todo-backend:2.8
+docker build -t patrick11211/todo-backend:2.10 .
+docker push patrick11211/todo-backend:2.10
 ```
 
 ## Deploy to Kubernetes
@@ -94,18 +124,25 @@ kubectl apply -f manifests/
 The Service `todo-backend-svc` exposes the service inside the namespace on port 2345.
 The path `/todos` is routed to this service by the Ingress defined in `../todo_app/manifests/ingress.yaml`.
 
-Check the status, logs and configuration:
+Check the status and logs:
 
 ```bash
 kubectl get pods,pvc -n project
 kubectl logs deployment/todo-backend-dep -n project
-kubectl exec deployment/todo-backend-dep -n project -- printenv PORT PGHOST PGUSER PGDATABASE
 ```
 
-After changing the ConfigMap, restart the pod to apply the new values:
+## Test the length limit
+
+A valid todo is created (status 303):
 
 ```bash
-kubectl rollout restart deployment/todo-backend-dep -n project
+curl -i -X POST --data-urlencode "todo=Learn logging" localhost:8081/todos
+```
+
+A todo with 141 characters is rejected (status 400):
+
+```bash
+curl -i -X POST --data-urlencode "todo=$(printf 'a%.0s' {1..141})" localhost:8081/todos
 ```
 
 ## Inspect the database

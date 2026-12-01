@@ -80,7 +80,7 @@ The namespace, the persistent volume and claim (`app-claim`) must be created fir
 
 ```bash
 kubectl apply -f ../namespaces/
-kubectl apply -f ../persistent_volume/
+kubectl apply -f ../PersistentVolumes/
 kubectl apply -f ../todo_backend/manifests/
 kubectl apply -f manifests/
 ```
@@ -99,7 +99,7 @@ After changing the ConfigMap, restart the pod to apply the new values:
 kubectl rollout restart deployment/todo-app-dep -n project
 ```
 
-If the pod stays `Pending` and `kubectl get pv` shows `app-pv` as `Released`, see `../persistent_volume/README.md`.
+If the pod stays `Pending` and `kubectl get pv` shows `app-pv` as `Released`, see `../PersistentVolumes/README.md`.
 
 ## Access
 
