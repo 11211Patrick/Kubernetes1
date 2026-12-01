@@ -7,3 +7,6 @@ data:
   PORT: "3000"
   TODO_MAX_LENGTH: "140"
   REDIRECT_URL: /
+  PGHOST: postgres-svc
+  PGUSER: postgres
+  PGDATABASE: postgres
