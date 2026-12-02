@@ -45,6 +45,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/":
+            self.send(200, b"ok\n")
+            return
         try:
             if self.path == "/pingpong":
                 self.send(200, f"pong {increment()}\n".encode("utf-8"))

@@ -36,7 +36,10 @@ def ping_count():
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/status":
+        if self.path == "/":
+            body = b"ok\n"
+            self.send_response(200)
+        elif self.path == "/status":
             message = os.environ.get("MESSAGE", "")
             body = (
                 f"file content: {info_file_content()}\n"
@@ -52,7 +55,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-
 
 server = HTTPServer(("0.0.0.0", PORT), Handler)
 print(f"Server started in port {PORT}", flush=True)

@@ -29,7 +29,7 @@ spec:
           - name: log-files
             mountPath: /usr/src/app/files
         - name: read-string
-          image: patrick11211/read-string:2.5
+          image: patrick11211/read-string:3.2
           env:
             - name: MESSAGE
               valueFrom:

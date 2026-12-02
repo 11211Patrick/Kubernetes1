@@ -24,3 +24,4 @@
 - [2.9.](https://github.com/11211Patrick/Kubernetes1/tree/2.9/todo_cronjob)
 - [2.10.](https://github.com/11211Patrick/Kubernetes1/tree/2.10/todo_backend)
 - [3.1.](https://github.com/11211Patrick/Kubernetes1/tree/3.1/ping_pong)
+- [3.2.](https://github.com/11211Patrick/Kubernetes1/tree/3.2/log_output)

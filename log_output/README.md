@@ -7,17 +7,38 @@ The application runs as two containers in a single pod, sharing an `emptyDir` vo
 
 The number of ping-pongs is fetched over HTTP from the Ping-pong application's `/pings` endpoint, through the Service `ping-pong-svc`.
 Both applications run in the namespace `exercises`, so the short Service name works.
+The same manifests work both in a local k3d cluster and in Google Kubernetes Engine (GKE).
 
-Example response:
+Example response of `/status`:
 
 ```
 file content: this text is from file
 env variable: MESSAGE=hello world
-2026-11-28T11:30:00.123Z: 0ebf4bba-1b04-42e2-b5e6-d3fe7beb8254.
+2026-12-02T13:30:00.123Z: 0ebf4bba-1b04-42e2-b5e6-d3fe7beb8254.
 Ping / Pongs: 3
 ```
 
 If the Ping-pong application is not reachable, the count is shown as `unavailable`.
+
+## Endpoints
+
+- `/`: responds with `ok` and status 200. Used as a health check by the GKE Ingress load balancer; it does not call Ping-pong.
+- `/status`: the output shown above. Exposed through the Ingress.
+
+## Service and Ingress
+
+`log-output-svc` is a `NodePort` Service on port 2345 (target port 3000).
+The Ingress `log-output-ingress` (`manifests/ingress.yaml`) is shared with Ping-pong:
+
+| Path | Service |
+|---|---|
+| `/status` | `log-output-svc` (Log output) |
+| `/pingpong` | `ping-pong-svc` (Ping-pong) |
+
+- In GKE, the Ingress creates a Google Cloud HTTP load balancer, which reaches the Services through their NodePorts and checks `/` of each backend for health.
+- In k3d, Traefik handles the Ingress.
+
+The Ingress does not set `ingressClassName`, so the default controller of each cluster is used.
 
 ## Configuration
 
@@ -57,6 +78,7 @@ FILE_PATH=/tmp/log.txt INFO_FILE=/tmp/information.txt MESSAGE="hello world" PORT
 ```
 
 ```bash
+curl localhost:3001/
 curl localhost:3001/status
 ```
 
@@ -64,20 +86,30 @@ curl localhost:3001/status
 
 ```bash
 docker build -t patrick11211/generate-string:1.10 generate_string
-docker build -t patrick11211/read-string:2.5 read_string
+docker build -t patrick11211/read-string:3.2 read_string
 docker push patrick11211/generate-string:1.10
-docker push patrick11211/read-string:2.5
+docker push patrick11211/read-string:3.2
 ```
 
-## Create the cluster
+## Deploy to GKE
+
+See `../ping_pong/README.md` for creating the cluster, the namespace and the Secret. Then:
+
+```bash
+kubectl apply -f ../ping_pong/manifests/ -f manifests/
+kubectl get ingress -n exercises --watch
+kubectl describe ingress log-output-ingress -n exercises
+```
+
+When all backends are `HEALTHY`, open `http://<ADDRESS>/status` and `http://<ADDRESS>/pingpong`.
+
+## Deploy to k3d
 
 The cluster must map host port 8081 to the load balancer's port 80 (used by the Ingress):
 
 ```bash
 k3d cluster create --port 8082:30080@agent:0 -p 8081:80@loadbalancer --agents 2
 ```
-
-## Deploy to Kubernetes
 
 The namespace must be created first (see `../namespaces/README.md`), and the Ping-pong application must also be deployed (see `../ping_pong/README.md`).
 
@@ -94,6 +126,4 @@ kubectl logs deployment/log-output-dep -c generate-string -n exercises
 kubectl logs deployment/log-output-dep -c read-string -n exercises
 ```
 
-## Access
-
-Open http://localhost:8081/status in a browser.
+Open http://localhost:8081/status.

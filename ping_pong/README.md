@@ -8,10 +8,12 @@ The same manifests work both in a local k3d cluster and in Google Kubernetes Eng
 
 ## Endpoints
 
-- `/pingpong`: responds with `pong N` and increases the counter.
-- `/pings`: responds with the current counter value without increasing it. Used by the Log output application inside the cluster.
+- `/`: responds with `ok` and status 200. Used as a health check by the GKE Ingress load balancer.
+  It does not touch the database or the counter, so health checks neither increase the count nor fail when the database is briefly unavailable.
+- `/pingpong`: responds with `pong N` and increases the counter. Exposed through the Ingress.
+- `/pings`: responds with the current counter value without increasing it. Used by the Log output application inside the cluster; not exposed through the Ingress.
 
-If the database is not reachable, both endpoints respond with status 503.
+If the database is not reachable, `/pingpong` and `/pings` respond with status 503.
 
 ## Database
 
@@ -21,13 +23,15 @@ No `storageClassName` is set, so the default StorageClass of the cluster is used
 
 The counter is stored in the table `pingpong`, which is created automatically on the first request.
 
-## Service
+## Service and Ingress
 
-`ping-pong-svc` is a `LoadBalancer` Service on port 2346 (target port 3000).
+`ping-pong-svc` is a `NodePort` Service on port 2346 (target port 3000).
+The path `/pingpong` is routed to it by the Ingress shared with Log output (`../log_output/manifests/ingress.yaml`).
 
-- In GKE, a cloud load balancer with a public IP is created.
-- In k3d, the K3s ServiceLB exposes port 2346 on the nodes.
-- Inside the cluster, Log output and the shared Ingress use the same Service on port 2346.
+- In GKE, the Ingress creates a Google Cloud HTTP load balancer, which reaches the Service through its NodePort and checks `/` for health.
+- In k3d, Traefik handles the Ingress.
+
+The Ingress does not set `ingressClassName`, so the default controller of each cluster is used.
 
 ## Configuration
 
@@ -48,6 +52,7 @@ PGHOST=localhost PGUSER=postgres PGDATABASE=postgres PGPASSWORD=secret python ma
 In another terminal:
 
 ```bash
+curl localhost:3000/
 curl localhost:3000/pingpong
 curl localhost:3000/pings
 ```
@@ -61,8 +66,8 @@ docker stop pingpong-db
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/ping-pong:2.7 .
-docker push patrick11211/ping-pong:2.7
+docker build -t patrick11211/ping-pong:3.2 .
+docker push patrick11211/ping-pong:3.2
 ```
 
 ## Deploy to GKE
@@ -74,28 +79,29 @@ gcloud container clusters get-credentials <cluster-name> --zone=<zone>
 kubectl config current-context
 ```
 
-Create the namespace and the Secret, then deploy:
+Create the namespace and the Secret, then deploy Ping-pong and Log output (which contains the shared Ingress):
 
 ```bash
 kubectl apply -f ../namespaces/
 kubectl create secret generic postgres-secret -n exercises --from-literal=POSTGRES_PASSWORD=<your-password>
-kubectl apply -f manifests/
+kubectl apply -f manifests/ -f ../log_output/manifests/
 ```
 
-Wait until the Service gets a public IP:
+Wait until the Ingress has an address and all backends are `HEALTHY` (this can take several minutes):
 
 ```bash
-kubectl get svc ping-pong-svc -n exercises --watch
+kubectl get ingress -n exercises --watch
+kubectl describe ingress log-output-ingress -n exercises
 ```
 
-Then open `http://<EXTERNAL-IP>:2346/pingpong`.
+Then open `http://<ADDRESS>/pingpong`.
 
 ### Clean up
 
-Delete the resources and the claim before deleting the cluster, so that the persistent disk is removed as well:
+Delete the resources and the claim before deleting the cluster, so that the load balancer and the persistent disk are removed as well:
 
 ```bash
-kubectl delete -f manifests/
+kubectl delete -f ../log_output/manifests/ -f manifests/
 kubectl delete pvc --all -n exercises
 gcloud container clusters delete <cluster-name> --zone=<zone>
 gcloud compute disks list
@@ -107,8 +113,7 @@ gcloud compute disks list
 kubectl config use-context k3d-k3s-default
 kubectl apply -f ../namespaces/
 kubectl create secret generic postgres-secret -n exercises --from-literal=POSTGRES_PASSWORD=<your-password>
-kubectl apply -f manifests/
-kubectl apply -f ../log_output/manifests/
+kubectl apply -f manifests/ -f ../log_output/manifests/
 ```
 
 If the StatefulSet already exists with different `volumeClaimTemplates`, delete it first (the PVC and its data are kept):
@@ -118,7 +123,7 @@ kubectl delete statefulset postgres-stset -n exercises
 kubectl apply -f manifests/
 ```
 
-Access through the shared Ingress: http://localhost:8081/pingpong
+Open http://localhost:8081/pingpong.
 
 ## Inspect the database
 
