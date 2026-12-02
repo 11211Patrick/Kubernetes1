@@ -7,12 +7,34 @@ The application and the database run in the namespace `exercises` in Google Kube
 
 ## Endpoints
 
-- `/`: responds with `ok` and status 200. Used as a health check by the GKE load balancer.
-  It does not touch the database or the counter, so health checks neither increase the count nor fail when the database is briefly unavailable.
-- `/pingpong`: responds with `pong N` and increases the counter. Exposed through the Gateway.
-- `/pings`: responds with the current counter value without increasing it. Used by the Log output application inside the cluster; not exposed through the Gateway.
+The application serves its main behavior in the root path and does not know the URL it is exposed at outside the cluster.
 
-If the database is not reachable, `/pingpong` and `/pings` respond with status 503.
+- `/`: responds with `pong N` and increases the counter.
+- `/pings`: responds with the current counter value without increasing it. Used by the Log output application inside the cluster through the Service `ping-pong-svc`; not exposed through the Gateway.
+- `/healthz`: responds with `ok` and status 200. Used as the health check of the GKE load balancer. It does not touch the database or the counter.
+
+If the database is not reachable, `/` and `/pings` respond with status 503.
+
+## Gateway API and route rewriting
+
+`ping-pong-svc` is a `ClusterIP` Service on port 2346 (target port 3000).
+The HTTPRoute `ping-pong-route` (`manifests/httproute.yaml`) is attached to the Gateway `exercises-gateway` defined in `../log_output/manifests/gateway.yaml`.
+
+The route matches the path prefix `/pingpong` and uses a `URLRewrite` filter to replace the prefix with `/` before the request is sent to the application:
+
+```
+GET http://<ADDRESS>/pingpong  →  Gateway rewrites the path  →  GET / in the ping-pong pod
+```
+
+The URL structure of the cluster is defined only in the HTTPRoute. To expose the application at another path, only the route needs to be changed, not the application.
+
+## Health check
+
+By default, the GKE load balancer health check requests the path `/`.
+Because `/` now increases the counter, the health check is moved to `/healthz` with a GKE `HealthCheckPolicy` (`manifests/healthcheckpolicy.yaml`), which targets `ping-pong-svc` and checks port 3000 of the pods.
+Without it, every health check would increase the counter.
+
+The HealthCheckPolicy is specific to GKE.
 
 ## Database
 
@@ -21,15 +43,6 @@ Its data is stored in a PersistentVolumeClaim created from `volumeClaimTemplates
 No `storageClassName` is set, so the default StorageClass of the cluster is used.
 
 The counter is stored in the table `pingpong`, which is created automatically on the first request.
-
-## Gateway API
-
-`ping-pong-svc` is a `ClusterIP` Service on port 2346 (target port 3000).
-The HTTPRoute `ping-pong-route` (`manifests/httproute.yaml`) routes `/pingpong` to it, and is attached to the Gateway `exercises-gateway` defined in `../log_output/manifests/gateway.yaml`.
-
-The GKE Gateway uses container-native load balancing and sends traffic directly to the pods, so a NodePort is not needed.
-
-These manifests target GKE. To run the application in a local k3d cluster with Ingress, use the version tagged `3.2`.
 
 ## Configuration
 
@@ -51,8 +64,8 @@ In another terminal:
 
 ```bash
 curl localhost:3000/
-curl localhost:3000/pingpong
 curl localhost:3000/pings
+curl localhost:3000/healthz
 ```
 
 Stop the database afterwards:
@@ -64,11 +77,13 @@ docker stop pingpong-db
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/ping-pong:3.2 .
-docker push patrick11211/ping-pong:3.2
+docker build -t patrick11211/ping-pong:3.4 .
+docker push patrick11211/ping-pong:3.4
 ```
 
 ## Deploy to GKE
+
+These manifests target GKE. To run the application in a local k3d cluster with Ingress, use the version tagged `3.2`.
 
 Create a GKE cluster (see the course material) with the Gateway API enabled, then connect kubectl to it:
 
@@ -87,14 +102,16 @@ kubectl create secret generic postgres-secret -n exercises --from-literal=POSTGR
 kubectl apply -f manifests/ -f ../log_output/manifests/
 ```
 
-Wait until the Gateway has an address and the route is accepted:
+Check the route, the health check policy and the health check created in Google Cloud:
 
 ```bash
 kubectl get gateway -n exercises --watch
 kubectl describe httproute ping-pong-route -n exercises
+kubectl describe healthcheckpolicy ping-pong-healthcheck -n exercises
+gcloud compute health-checks list --format="table(name,httpHealthCheck.port,httpHealthCheck.requestPath)"
 ```
 
-Then open `http://<ADDRESS>/pingpong`.
+Then open `http://<ADDRESS>/pingpong`. Two consecutive requests should return numbers that differ by exactly one.
 
 ### Clean up
 

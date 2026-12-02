@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: ping-pong
-          image: patrick11211/ping-pong:3.2
+          image: patrick11211/ping-pong:3.4
           env:
             - name: PGHOST
               value: postgres-svc
