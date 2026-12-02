@@ -7,14 +7,13 @@ The application runs as two containers in a single pod, sharing an `emptyDir` vo
 
 The number of ping-pongs is fetched over HTTP from the Ping-pong application's `/pings` endpoint, through the Service `ping-pong-svc`.
 Both applications run in the namespace `exercises`, so the short Service name works.
-The same manifests work both in a local k3d cluster and in Google Kubernetes Engine (GKE).
 
 Example response of `/status`:
 
 ```
 file content: this text is from file
 env variable: MESSAGE=hello world
-2026-12-02T13:30:00.123Z: 0ebf4bba-1b04-42e2-b5e6-d3fe7beb8254.
+2026-12-02T15:30:00.123Z: 0ebf4bba-1b04-42e2-b5e6-d3fe7beb8254.
 Ping / Pongs: 3
 ```
 
@@ -22,23 +21,25 @@ If the Ping-pong application is not reachable, the count is shown as `unavailabl
 
 ## Endpoints
 
-- `/`: responds with `ok` and status 200. Used as a health check by the GKE Ingress load balancer; it does not call Ping-pong.
-- `/status`: the output shown above. Exposed through the Ingress.
+- `/`: responds with `ok` and status 200. Used as a health check by the GKE load balancer; it does not call Ping-pong.
+- `/status`: the output shown above. Exposed through the Gateway.
 
-## Service and Ingress
+## Gateway API
 
-`log-output-svc` is a `NodePort` Service on port 2345 (target port 3000).
-The Ingress `log-output-ingress` (`manifests/ingress.yaml`) is shared with Ping-pong:
+The applications are exposed with the Kubernetes Gateway API in Google Kubernetes Engine (GKE):
 
-| Path | Service |
-|---|---|
-| `/status` | `log-output-svc` (Log output) |
-| `/pingpong` | `ping-pong-svc` (Ping-pong) |
+| Resource | File | Purpose |
+|---|---|---|
+| Gateway `exercises-gateway` | `manifests/gateway.yaml` | Entry point: a Google Cloud external Application Load Balancer listening on port 80 (`gke-l7-global-external-managed`) |
+| HTTPRoute `log-output-route` | `manifests/httproute.yaml` | `/status` → `log-output-svc:2345` |
+| HTTPRoute `ping-pong-route` | `../ping_pong/manifests/httproute.yaml` | `/pingpong` → `ping-pong-svc:2346` |
 
-- In GKE, the Ingress creates a Google Cloud HTTP load balancer, which reaches the Services through their NodePorts and checks `/` of each backend for health.
-- In k3d, Traefik handles the Ingress.
+Each application defines its own HTTPRoute and attaches it to the shared Gateway with `parentRefs`.
 
-The Ingress does not set `ingressClassName`, so the default controller of each cluster is used.
+`log-output-svc` is a `ClusterIP` Service on port 2345 (target port 3000).
+The GKE Gateway uses container-native load balancing and sends traffic directly to the pods, so a NodePort is not needed.
+
+These manifests target GKE. To run the applications in a local k3d cluster with Ingress, use the version tagged `3.2`.
 
 ## Configuration
 
@@ -93,30 +94,27 @@ docker push patrick11211/read-string:3.2
 
 ## Deploy to GKE
 
-See `../ping_pong/README.md` for creating the cluster, the namespace and the Secret. Then:
+The cluster must have the Gateway API enabled:
 
 ```bash
-kubectl apply -f ../ping_pong/manifests/ -f manifests/
-kubectl get ingress -n exercises --watch
-kubectl describe ingress log-output-ingress -n exercises
+gcloud container clusters update <cluster-name> --gateway-api=standard --zone=<zone>
+kubectl get gatewayclass
 ```
 
-When all backends are `HEALTHY`, open `http://<ADDRESS>/status` and `http://<ADDRESS>/pingpong`.
-
-## Deploy to k3d
-
-The cluster must map host port 8081 to the load balancer's port 80 (used by the Ingress):
+See `../ping_pong/README.md` for the namespace and the Secret. Then deploy both applications:
 
 ```bash
-k3d cluster create --port 8082:30080@agent:0 -p 8081:80@loadbalancer --agents 2
+kubectl apply -f manifests/ -f ../ping_pong/manifests/
 ```
 
-The namespace must be created first (see `../namespaces/README.md`), and the Ping-pong application must also be deployed (see `../ping_pong/README.md`).
+Wait until the Gateway has an address and is programmed, and both routes are accepted:
 
 ```bash
-kubectl apply -f ../namespaces/
-kubectl apply -f manifests/
+kubectl get gateway -n exercises --watch
+kubectl describe httproute log-output-route -n exercises
 ```
+
+Then open `http://<ADDRESS>/status` and `http://<ADDRESS>/pingpong`.
 
 Check the status and the logs of each container:
 
@@ -125,5 +123,3 @@ kubectl get pods -n exercises
 kubectl logs deployment/log-output-dep -c generate-string -n exercises
 kubectl logs deployment/log-output-dep -c read-string -n exercises
 ```
-
-Open http://localhost:8081/status.
