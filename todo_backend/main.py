@@ -72,6 +72,8 @@ def preview(text, limit=50):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
+        if self.path == "/healthz":
+            return
         log.info("event=http_request client=%s request=%s", self.address_string(), json.dumps(format % args))
 
     def send(self, status, content_type, body, headers=None):
@@ -84,6 +86,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/healthz":
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        
         if self.path != "/todos":
             self.send(404, "text/plain; charset=utf-8", b"Not found\n")
             return

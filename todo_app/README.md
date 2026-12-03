@@ -1,115 +1,110 @@
 # Todo app
 
-A web server that renders the todo app page at `/` (server-side rendering). The page contains:
+The frontend of the project. It renders the todo page on the server, shows a random image and sends new todos to the todo backend with an HTML form.
 
-- a random image from [Lorem Picsum](https://picsum.photos), cached in a persistent volume
-- a form for creating a new todo, which is submitted to the todo-backend
-- the list of todos, fetched from the todo-backend inside the cluster
-
-The application runs in the namespace `project`.
-
-## How it works
-
-1. The browser submits the form with `POST /todos`. The Ingress routes it to the todo-backend, which saves the todo and redirects the browser back to `/`.
-2. When rendering `/`, the todo-app fetches the todos from the todo-backend inside the namespace and renders them into the HTML.
-
-The image is kept for `CACHE_SECONDS` seconds. After it expires, the old image is served once more while a new one is downloaded in the background, and the next request gets the new image.
-Because the image is stored on a persistent volume, it survives container crashes and pod restarts without calling the API again.
+The project runs in the namespace `project` in Google Kubernetes Engine (GKE) and is deployed with Kustomize.
 
 ## Endpoints
 
-- `/`: the todo app page
-- `/image`: the cached image
-- `/shutdown`: stops the process, **for testing only**. The container is restarted automatically by Kubernetes.
+- `/`: the todo page. The todos are fetched from the todo backend when the page is rendered.
+- `/image`: the cached random image.
+- `/healthz`: responds with `ok` and status 200. Used as the health check of the GKE load balancer. It does not call the backend.
+- `/shutdown`: stops the server, used to test that the image survives a container restart.
+
+## Image cache
+
+The image is downloaded from `IMAGE_URL` and stored in `IMAGE_DIR`, which is on a persistent volume.
+The same image is served for `CACHE_SECONDS`. After that, the old image is still served once while a new one is downloaded in the background.
 
 ## Configuration
 
-All configuration is passed as environment variables. There are no default values in the source code;
-the application exits with an error message if a variable is missing.
+The ConfigMap `todo-app-config` (`manifests/configmap.yaml`) is passed to the container with `envFrom`:
 
-| Variable | Description | Value in the cluster |
+- `PORT`: HTTP port (8080)
+- `TODO_BACKEND_URL`: URL used inside the cluster to fetch the todos (`http://todo-backend-svc:2345/todos`)
+- `TODO_POST_URL`: the `action` of the form in the browser (`/todos`)
+- `TODO_MAX_LENGTH`: maximum length of a todo in the form (140)
+- `IMAGE_DIR`: directory of the cached image
+- `IMAGE_URL`: source of the random image
+- `CACHE_SECONDS`: how long an image is shown (600)
+
+All variables are required. The application stops at startup if one is missing.
+
+## Storage
+
+The PersistentVolumeClaim `app-claim` (`manifests/persistentvolumeclaim.yaml`) has no `storageClassName`, so GKE creates a persistent disk from the default StorageClass.
+
+The disk is `ReadWriteOnce` and can be attached to only one node at a time.
+The deployment therefore uses the `Recreate` strategy: the old pod is stopped before the new one starts, so that the new pod can attach the disk even if it is scheduled on another node.
+
+## Gateway API
+
+| Resource | File | Purpose |
 |---|---|---|
-| `PORT` | HTTP port | `8080` |
-| `TODO_BACKEND_URL` | URL for fetching the todos inside the cluster | `http://todo-backend-svc:2345/todos` |
-| `TODO_POST_URL` | URL the browser submits the form to (routed by the Ingress) | `/todos` |
-| `TODO_MAX_LENGTH` | Maximum length of a todo in the form | `140` |
-| `IMAGE_DIR` | Directory where the image is stored | `/usr/src/app/files` |
-| `IMAGE_URL` | Image source | `https://picsum.photos/1200` |
-| `CACHE_SECONDS` | How long an image is kept, in seconds | `600` |
+| Gateway `project-gateway` | `manifests/gateway.yaml` | Entry point of the project: a Google Cloud external Application Load Balancer on port 80 |
+| HTTPRoute `todo-app-route` | `manifests/httproute.yaml` | `/` → `todo-app-svc:2345` |
+| HTTPRoute `todo-backend-route` | `../todo_backend/manifests/httproute.yaml` | `/todos` → `todo-backend-svc:2345` |
+| HealthCheckPolicy `todo-app-healthcheck` | `manifests/healthcheckpolicy.yaml` | Health check of `todo-app-svc` on `/healthz`, port 8080 |
 
-In the cluster, the values are defined in the ConfigMap `todo-app-config` (`manifests/configmap.yaml`)
-and passed to the container with `envFrom`.
-`PORT` must match the `targetPort` of the Service, and `TODO_MAX_LENGTH` should be the same as in the todo-backend.
+The longer path `/todos` takes precedence, so the form posts go to the backend and all other paths go to the todo app.
 
-## Run locally
+`todo-app-svc` is a `ClusterIP` Service on port 2345 (target port 8080). The GKE Gateway sends traffic directly to the pods.
 
-Start the todo-backend first (see `../todo_backend/README.md`), then:
+These manifests target GKE. To run the project in a local k3d cluster with Ingress, use the version tagged `2.10`.
+
+## Deploy with Kustomize
+
+The project is deployed with `kustomization.yaml` in the root of the repository.
+It lists the manifests of the todo app, the todo backend, the wiki todo CronJob and the namespace, and sets the image tags of the todo app and the todo backend with the `images` field.
+
+The cluster must have the Gateway API enabled (`--gateway-api=standard`). From the root of the repository:
 
 ```bash
-PORT=8080 \
-TODO_BACKEND_URL=http://localhost:3000/todos \
-TODO_POST_URL=/todos \
-TODO_MAX_LENGTH=140 \
-IMAGE_DIR=/tmp/todo-images \
-IMAGE_URL=https://picsum.photos/1200 \
-CACHE_SECONDS=600 \
-python main.py
+kubectl config current-context
+kubectl kustomize .
+kubectl apply -f namespaces/project.yaml
+kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
+kubectl apply -k .
 ```
 
-Open http://localhost:8080 in a browser.
-To submit the form locally without the Ingress, set `TODO_POST_URL=http://localhost:3000/todos` and `REDIRECT_URL=http://localhost:8080/` for the todo-backend.
+`kubectl kustomize .` only prints the resulting YAML, so the configuration can be checked before it is applied.
+The Secret is not stored in the repository, so it is created separately.
+
+Wait until the Gateway has an address, then open `http://<ADDRESS>/`:
+
+```bash
+kubectl get gateway -n project --watch
+```
+
+### Clean up
+
+```bash
+kubectl delete -k .
+kubectl get namespace project
+```
+
+Wait until the namespace is gone, so that the load balancer and the persistent disks are removed, then delete the cluster and check that no disks are left:
+
+```bash
+gcloud container clusters delete <cluster-name> --zone=<zone>
+gcloud compute disks list
+```
 
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/todo-app:2.6 .
-docker push patrick11211/todo-app:2.6
+docker build -t patrick11211/todo-app:3.5 .
+docker push patrick11211/todo-app:3.5
 ```
 
-## Create the cluster
+## Run locally
 
-The cluster must map host port 8081 to the load balancer's port 80 (used by the Ingress):
+Start the todo backend first (see `../todo_backend/README.md`), then:
 
 ```bash
-k3d cluster create --port 8082:30080@agent:0 -p 8081:80@loadbalancer --agents 2
+PORT=8080 TODO_BACKEND_URL=http://localhost:3000/todos TODO_POST_URL=http://localhost:3000/todos \
+  TODO_MAX_LENGTH=140 IMAGE_DIR=/tmp/todo-images IMAGE_URL=https://picsum.photos/1200 CACHE_SECONDS=600 \
+  python main.py
 ```
 
-## Deploy to Kubernetes
-
-The namespace, the persistent volume and claim (`app-claim`) must be created first, and the todo-backend must be deployed:
-
-```bash
-kubectl apply -f ../namespaces/
-kubectl apply -f ../PersistentVolumes/
-kubectl apply -f ../todo_backend/manifests/
-kubectl apply -f manifests/
-```
-
-Check the status, logs and configuration:
-
-```bash
-kubectl get pods -n project
-kubectl logs deployment/todo-app-dep -n project
-kubectl exec deployment/todo-app-dep -n project -- printenv
-```
-
-After changing the ConfigMap, restart the pod to apply the new values:
-
-```bash
-kubectl rollout restart deployment/todo-app-dep -n project
-```
-
-If the pod stays `Pending` and `kubectl get pv` shows `app-pv` as `Released`, see `../PersistentVolumes/README.md`.
-
-## Access
-
-Open http://localhost:8081 in a browser, write a todo and press Send.
-
-## Test persistence of the image
-
-```bash
-curl localhost:8081/shutdown
-kubectl delete pod -l app=todo-app -n project
-```
-
-In both cases the same image is shown after the application is back.
+Open `http://localhost:8080/`.

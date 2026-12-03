@@ -1,148 +1,84 @@
 # Todo backend
 
-A service that stores todo items in a Postgres database.
-The todos are kept when the service or the database restarts.
+The backend of the project. It stores the todos in a Postgres database and serves them as JSON.
 
-The service and the database run in the namespace `project`.
+The backend and the database run in the namespace `project` in Google Kubernetes Engine (GKE). The project is deployed with Kustomize; see `../todo_app/README.md`.
 
 ## Endpoints
 
-- `GET /todos`: returns the list of todos as JSON, for example `["Learn Kubernetes"]`.
-- `POST /todos`: creates a new todo from a form field `todo`, then redirects the browser to `REDIRECT_URL` with status 303.
-  Requests with an empty todo or a todo longer than `TODO_MAX_LENGTH` (140) are rejected with status 400.
-
-If the database is not reachable, both endpoints respond with status 503.
+- `GET /todos`: responds with all todos as JSON. Used by the todo app inside the cluster.
+- `POST /todos`: creates a todo from the form field `todo` and redirects to `REDIRECT_URL` with status 303. Exposed through the Gateway, because the form in the browser posts here.
+  A todo must be 1–140 characters long; otherwise it is rejected with status 400.
+- `/healthz`: responds with `ok` and status 200. Used as the health check of the GKE load balancer. It does not touch the database and is not logged.
 
 ## Logging
 
-Every todo sent to the backend is logged to stdout in logfmt format (`key=value`), so it can be collected by Alloy and searched in Grafana through Loki.
-
-| Event | Level | When |
-|---|---|---|
-| `event=todo_received` | INFO | Every todo sent to `POST /todos` |
-| `event=todo_rejected reason=empty` | WARNING | The todo is empty |
-| `event=todo_rejected reason=too_long` | WARNING | The todo is longer than `TODO_MAX_LENGTH` |
-| `event=todo_created` | INFO | The todo was saved, with its database `id` |
-| `event=database_error` | ERROR | The database could not be reached |
-| `event=http_request` | INFO | Every HTTP request |
-
-Long todos are shortened to 50 characters in the logs.
-
-Example:
+The backend writes logs to stdout in logfmt, for example:
 
 ```
-2026-12-02 03:30:00,123 level=WARNING event=todo_rejected reason=too_long length=141 max=140 todo="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..."
+level=info event=todo_created id=5
+level=warning event=todo_rejected reason=too_long length=180
 ```
 
-### Search in Grafana
-
-In Grafana, open Explore, select the Loki data source and use:
-
-```
-{namespace="project"} |= "event=todo_"
-```
-
-Only rejected todos:
-
-```
-{namespace="project"} | logfmt | event="todo_rejected"
-```
-
-![Rejected todos in Grafana](grafana-rejected-todos.png)
+Events: `todo_received`, `todo_rejected` (`reason=empty` or `reason=too_long`), `todo_created`, `database_error` and `http_request`.
 
 ## Database
 
-Postgres runs as a StatefulSet (`manifests/postgres-statefulset.yaml`) with one replica and a headless Service `postgres-svc` (`manifests/postgres-service.yaml`).
-Its data is stored in a PersistentVolumeClaim created from `volumeClaimTemplates` with the `local-path` storage class.
+Postgres runs as a StatefulSet (`manifests/postgres-statefulset.yaml`) with a headless Service `postgres-svc` (`manifests/postgres-service.yaml`).
+Its data is stored in a PersistentVolumeClaim created from `volumeClaimTemplates`. No `storageClassName` is set, so the default StorageClass of the cluster is used.
 
-The todos are stored in the table `todos` (`id`, `content`, `created_at`), which is created automatically on the first request.
+The volume is mounted at `/var/lib/postgresql/data`, but the data directory is set to the subdirectory `/var/lib/postgresql/data/pgdata` with the environment variable `PGDATA`.
+A new GKE persistent disk contains a `lost+found` directory, and Postgres refuses to initialize a data directory that is not empty.
+
+The todos are stored in the table `todos (id SERIAL, content TEXT, created_at TIMESTAMPTZ)`. All queries are parameterized.
 
 ## Configuration
 
-All configuration is passed as environment variables. There are no default values in the source code;
-the service exits with an error message if a variable is missing.
+The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to the container with `envFrom`:
 
-| Variable | Description | Source in the cluster |
-|---|---|---|
-| `PORT` | HTTP port | ConfigMap `todo-backend-config`: `3000` |
-| `TODO_MAX_LENGTH` | Maximum length of a todo | ConfigMap: `140` |
-| `REDIRECT_URL` | Where the browser is redirected after creating a todo | ConfigMap: `/` |
-| `PGHOST` | Database host | ConfigMap: `postgres-svc` |
-| `PGUSER` | Database user | ConfigMap: `postgres` |
-| `PGDATABASE` | Database name | ConfigMap: `postgres` |
-| `PGPASSWORD` | Database password | Secret `postgres-secret`, key `POSTGRES_PASSWORD` |
+- `PORT`: HTTP port (3000)
+- `TODO_MAX_LENGTH`: maximum length of a todo (140)
+- `REDIRECT_URL`: where the browser is redirected after a POST (`/`)
+- `PGHOST`, `PGUSER`, `PGDATABASE`: database connection
 
-The Secret is not included in the repository.
-Postgres reads it as `POSTGRES_PASSWORD`, and the todo-backend deployment passes the same value as `PGPASSWORD`.
-`PORT` must match the `targetPort` of the Service.
+`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository.
+Postgres reads the same value as `POSTGRES_PASSWORD`.
+
+## Gateway API
+
+`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000).
+
+- The HTTPRoute `todo-backend-route` (`manifests/httproute.yaml`) routes `/todos` to it and is attached to the Gateway `project-gateway` defined in `../todo_app/manifests/gateway.yaml`.
+- The HealthCheckPolicy `todo-backend-healthcheck` (`manifests/healthcheckpolicy.yaml`) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve, and the load balancer would not send traffic to the backend.
+
+These manifests target GKE. To run the project in a local k3d cluster with Ingress, use the version tagged `2.10`.
+
+## Build and push the image
+
+```bash
+docker build -t patrick11211/todo-backend:3.5 .
+docker push patrick11211/todo-backend:3.5
+```
 
 ## Run locally
 
-Start a Postgres container:
-
 ```bash
 docker run --rm -d --name todo-db -e POSTGRES_PASSWORD=secret -p 5432:5432 postgres:16
+pip install -r requirements.txt
+PORT=3000 TODO_MAX_LENGTH=140 REDIRECT_URL=http://localhost:8080/ \
+  PGHOST=localhost PGUSER=postgres PGDATABASE=postgres PGPASSWORD=secret python main.py
 ```
 
-Then start the service:
-
 ```bash
-pip install -r requirements.txt
-PORT=3000 TODO_MAX_LENGTH=140 REDIRECT_URL=/ \
-PGHOST=localhost PGUSER=postgres PGDATABASE=postgres PGPASSWORD=secret \
-python main.py
+curl localhost:3000/healthz
+curl -X POST --data-urlencode "todo=Buy milk" localhost:3000/todos
+curl localhost:3000/todos
 ```
 
 Stop the database afterwards:
 
 ```bash
 docker stop todo-db
-```
-
-## Build and push the image
-
-```bash
-docker build -t patrick11211/todo-backend:2.10 .
-docker push patrick11211/todo-backend:2.10
-```
-
-## Deploy to Kubernetes
-
-Create the namespace and the Secret with a password of your choice:
-
-```bash
-kubectl apply -f ../namespaces/
-kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
-```
-
-Deploy the database and the service:
-
-```bash
-kubectl apply -f manifests/
-```
-
-The Service `todo-backend-svc` exposes the service inside the namespace on port 2345.
-The path `/todos` is routed to this service by the Ingress defined in `../todo_app/manifests/ingress.yaml`.
-
-Check the status and logs:
-
-```bash
-kubectl get pods,pvc -n project
-kubectl logs deployment/todo-backend-dep -n project
-```
-
-## Test the length limit
-
-A valid todo is created (status 303):
-
-```bash
-curl -i -X POST --data-urlencode "todo=Learn logging" localhost:8081/todos
-```
-
-A todo with 141 characters is rejected (status 400):
-
-```bash
-curl -i -X POST --data-urlencode "todo=$(printf 'a%.0s' {1..141})" localhost:8081/todos
 ```
 
 ## Inspect the database
@@ -159,10 +95,4 @@ psql postgres://postgres:<your-password>@postgres-svc:5432/postgres
 
 ```sql
 SELECT * FROM todos;
-```
-
-## Access
-
-```bash
-curl localhost:8081/todos
 ```

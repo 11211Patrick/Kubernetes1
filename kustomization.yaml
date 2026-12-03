@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # namespace
+  - namespaces/project.yaml
+  - todo_app/manifests/configmap.yaml
+  - todo_app/manifests/persistentvolumeclaim.yaml
+  - todo_app/manifests/deployment.yaml
+  - todo_app/manifests/service.yaml
+  - todo_app/manifests/gateway.yaml
+  - todo_app/manifests/httproute.yaml
+  - todo_app/manifests/healthcheckpolicy.yaml
+  - todo_backend/manifests/configmap.yaml
+  - todo_backend/manifests/postgres-service.yaml
+  - todo_backend/manifests/postgres-statefulset.yaml
+  - todo_backend/manifests/deployment.yaml
+  - todo_backend/manifests/service.yaml
+  - todo_backend/manifests/httproute.yaml
+  - todo_backend/manifests/healthcheckpolicy.yaml
+  - todo_cronjob/manifests/configmap.yaml
+  - todo_cronjob/manifests/cronjob.yaml
+images:
+  - name: patrick11211/todo-app
+    newTag: "3.5"
+  - name: patrick11211/todo-backend
+    newTag: "3.5"

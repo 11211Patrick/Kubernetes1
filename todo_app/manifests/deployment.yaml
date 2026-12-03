@@ -5,6 +5,8 @@ metadata:
   namespace: project
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: todo-app
@@ -19,7 +21,7 @@ spec:
             claimName: app-claim
       containers:
         - name: todo-app
-          image: patrick11211/todo-app:2.6
+          image: patrick11211/todo-app:3.5
           envFrom:
             - configMapRef:
                 name: todo-app-config
