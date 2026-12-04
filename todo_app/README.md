@@ -2,7 +2,7 @@
 
 The frontend of the project. It renders the todo page on the server, shows a random image and sends new todos to the todo backend with an HTML form.
 
-The project runs in the namespace `project` in Google Kubernetes Engine (GKE) and is deployed with Kustomize.
+The project runs in the namespace `project` in Google Kubernetes Engine (GKE). It is deployed automatically with GitHub Actions and Kustomize.
 
 ## Endpoints
 
@@ -35,7 +35,8 @@ All variables are required. The application stops at startup if one is missing.
 The PersistentVolumeClaim `app-claim` (`manifests/persistentvolumeclaim.yaml`) has no `storageClassName`, so GKE creates a persistent disk from the default StorageClass.
 
 The disk is `ReadWriteOnce` and can be attached to only one node at a time.
-The deployment therefore uses the `Recreate` strategy: the old pod is stopped before the new one starts, so that the new pod can attach the disk even if it is scheduled on another node.
+With the default `RollingUpdate` strategy, the new pod is started before the old one is stopped. If the new pod is scheduled on another node, it cannot attach the disk and the rollout gets stuck.
+The deployment therefore uses the `Recreate` strategy: the old pod is stopped before the new one starts. This causes a short downtime on every deployment.
 
 ## Gateway API
 
@@ -52,29 +53,66 @@ The longer path `/todos` takes precedence, so the form posts go to the backend a
 
 These manifests target GKE. To run the project in a local k3d cluster with Ingress, use the version tagged `2.10`.
 
-## Deploy with Kustomize
+## Automatic deployment
 
-The project is deployed with `kustomization.yaml` in the root of the repository.
-It lists the manifests of the todo app, the todo backend, the wiki todo CronJob and the namespace, and sets the image tags of the todo app and the todo backend with the `images` field.
+The workflow `.github/workflows/main.yaml` runs on every push to `main` that changes the project: `todo_app/`, `todo_backend/`, `todo_cronjob/`, `namespaces/project.yaml`, `kustomization.yaml` or the workflow itself.
 
-The cluster must have the Gateway API enabled (`--gateway-api=standard`). From the root of the repository:
+It:
+
+1. authenticates to Google Cloud with Workload Identity Federation and gets the credentials of the GKE cluster,
+2. builds the images of the todo app and the todo backend, tagged `<branch>-<commit SHA>`,
+3. pushes them to the Docker repository `my-repository` in Google Artifact Registry (`asia-east1-docker.pkg.dev`),
+4. replaces the images `patrick11211/todo-app` and `patrick11211/todo-backend` in `kustomization.yaml` with the new ones using `kustomize edit set image` (only on the runner; the file in the repository is not changed),
+5. applies the result to the cluster and waits until both deployments are rolled out.
+
+Every commit gets a unique image tag, so every push changes the deployments, and the running version can be traced back to a commit:
+
+```bash
+kubectl get deployments -n project -o wide
+```
+
+### Authentication without stored keys
+
+No service account key is stored in GitHub. Instead:
+
+- The Google Cloud service account `github-actions-sa` has the roles `roles/artifactregistry.writer` (push images) and `roles/container.admin` (deploy to the cluster).
+- The Workload Identity Pool `github-pool` has the OIDC provider `github-provider`, which trusts tokens issued by GitHub Actions and accepts only the repository `11211Patrick/Kubernetes1`.
+- The repository is allowed to impersonate the service account with `roles/iam.workloadIdentityUser`.
+
+On every run, GitHub issues a short-lived token for the workflow (`permissions: id-token: write`), and Google Cloud exchanges it for a short-lived token of the service account.
+
+The job uses the GitHub environment `GKE_PROJECT`, which contains these secrets:
+
+| Secret | Content |
+|---|---|
+| `GKE_PROJECT` | Google Cloud project ID |
+| `SERVICE_ACCOUNT` | `github-actions-sa@<project-id>.iam.gserviceaccount.com` |
+| `WORKLOAD_IDENTITY_PROVIDER` | `projects/<project-number>/locations/global/workloadIdentityPools/github-pool/providers/github-provider` |
+
+### One-time setup of the cluster
+
+The workflow deploys to an existing cluster. Before the first run, create the cluster with the Gateway API enabled (`--gateway-api=standard`), then create the namespace and the database Secret, which is not stored in the repository:
+
+```bash
+gcloud container clusters get-credentials <cluster-name> --zone=<zone>
+kubectl apply -f namespaces/project.yaml
+kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
+```
+
+If a pod cannot pull its image from Artifact Registry, give the default compute service account of the nodes the role `roles/artifactregistry.reader`.
+
+## Manual deployment with Kustomize
+
+The project can also be deployed by hand from the root of the repository with `kustomization.yaml`, which lists the manifests of the todo app, the todo backend, the wiki todo CronJob and the namespace:
 
 ```bash
 kubectl config current-context
 kubectl kustomize .
-kubectl apply -f namespaces/project.yaml
-kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
 kubectl apply -k .
 ```
 
 `kubectl kustomize .` only prints the resulting YAML, so the configuration can be checked before it is applied.
-The Secret is not stored in the repository, so it is created separately.
-
-Wait until the Gateway has an address, then open `http://<ADDRESS>/`:
-
-```bash
-kubectl get gateway -n project --watch
-```
+A manual deployment uses the image tags in `kustomization.yaml` (the Docker Hub images `patrick11211/todo-app` and `patrick11211/todo-backend`).
 
 ### Clean up
 
@@ -90,11 +128,16 @@ gcloud container clusters delete <cluster-name> --zone=<zone>
 gcloud compute disks list
 ```
 
-## Build and push the image
+Without a cluster, the workflow fails at the step that gets the cluster credentials. It can be disabled meanwhile:
 
 ```bash
-docker build -t patrick11211/todo-app:3.5 .
-docker push patrick11211/todo-app:3.5
+gh workflow disable "Release the project"
+```
+
+Artifact Registry is not free. Delete the Docker repository when it is no longer needed:
+
+```bash
+gcloud artifacts repositories delete my-repository --location=asia-east1
 ```
 
 ## Run locally
