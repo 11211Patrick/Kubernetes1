@@ -40,6 +40,49 @@ The disk is `ReadWriteOnce` and can be attached to only one node at a time.
 With the default `RollingUpdate` strategy, the new pod is started before the old one is stopped. If the new pod is scheduled on another node, it cannot attach the disk and the rollout gets stuck.
 The deployment therefore uses the `Recreate` strategy: the old pod is stopped before the new one starts. This causes a short downtime on every deployment.
 
+## Resource requests and limits
+
+- **Requests** are used by the scheduler to choose a node, and are reserved for the container on that node. A container may use more than its request when the node has free capacity. When the node is busy, CPU time is shared in proportion to the requests.
+- **Limits** are enforced by the kernel. A container that reaches its CPU limit is throttled; a container that uses more memory than its limit may be killed (`OOMKilled`).
+
+### Measurements
+
+Usage was measured with `kubectl top pods -n project --containers`, once when idle and once right after sending 300 requests to the front page:
+
+| Container | Idle CPU | Peak CPU | Idle memory | Peak memory |
+|---|---|---|---|---|
+| `postgres` | 1m | 59m | 38Mi | 38Mi |
+| `todo-app` | 2m | 21m | 20Mi | 20Mi |
+| `todo-backend` | 1m | 102m | 25Mi | 25Mi |
+
+CPU usage rises with the load, while the memory usage stays the same.
+
+### Values
+
+| Workload | Container | CPU request | Memory request | CPU limit | Memory limit |
+|---|---|---|---|---|---|
+| Deployment `todo-app-dep` | `todo-app` | 10m | 32Mi | 100m | 128Mi |
+| Deployment `todo-backend-dep` | `todo-backend` | 10m | 32Mi | 400m | 128Mi |
+| StatefulSet `postgres-stset` | `postgres` | 10m | 64Mi | 250m | 256Mi |
+| CronJob `wiki-todo-cronjob` | `wiki-todo` | 10m | 16Mi | 100m | 64Mi |
+| CronJob `todo-backup-cronjob` | `dump` (init container) | 10m | 32Mi | 200m | 256Mi |
+| CronJob `todo-backup-cronjob` | `upload` | 50m | 128Mi | 500m | 512Mi |
+
+How the values were chosen:
+
+- **CPU requests** are 10m. The idle usage is 1–2m, but a request that small would get almost no CPU time when the node is busy.
+- **Memory requests** are the idle usage rounded up, with extra room for Postgres.
+- **CPU limits** are about four to five times the measured peak. Exceeding a CPU limit only slows the container down, so generous limits are cheap.
+- **Memory limits** are at least twice the measured peak. For Postgres, the limit must also cover memory that is not visible in a small test: its shared buffer cache defaults to 128 MB and fills up as the data grows. Killing Postgres interrupts the whole application, so it gets 256Mi.
+- The CronJob containers run only for seconds and cannot be measured with `kubectl top`. They were verified by running each job manually and checking that it completed without being killed. `gcloud` in the backup upload container is a large Python program, so it gets more memory than the others.
+
+Check the current usage and the requests and limits of a pod:
+
+```bash
+kubectl top pods -n project --containers
+kubectl describe pod <pod-name> -n project
+```
+
 ## Gateway API
 
 | Resource | File | Purpose |
@@ -156,7 +199,7 @@ kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES
 kubectl apply -k .
 ```
 
-`kubectl kustomize .` only prints the resulting YAML, so the configuration can be checked before it is applied.
+`kubectl kustomize .` only prints the resulting YAML, so the configuration can be checked before it is applied. `kubectl kustomize . | kubectl apply --dry-run=server -f -` additionally lets the cluster validate it without changing anything.
 A manual deployment uses the image tags in `kustomization.yaml` (the Docker Hub images `patrick11211/todo-app` and `patrick11211/todo-backend`).
 
 ### Clean up

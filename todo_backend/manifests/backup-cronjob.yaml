@@ -23,6 +23,13 @@ spec:
           initContainers:
             - name: dump
               image: postgres:16
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
               command: ["/bin/sh", "-c"]
               args:
                 - |
@@ -44,6 +51,13 @@ spec:
           containers:
             - name: upload
               image: google/cloud-sdk:slim
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
               command: ["/bin/sh", "-c"]
               args:
                 - |
