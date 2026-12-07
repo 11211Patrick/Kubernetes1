@@ -2,7 +2,7 @@
 
 The frontend of the project. It renders the todo page on the server, shows a random image and sends new todos to the todo backend with an HTML form.
 
-The project runs in Google Kubernetes Engine (GKE). It is deployed automatically with GitHub Actions and Kustomize, and every branch gets its own environment: the branch `main` is deployed to the namespace `project`, and any other branch to a namespace with the same name as the branch.
+The project runs in Google Kubernetes Engine (GKE). It is deployed automatically with GitHub Actions and Kustomize, and every branch gets its own environment: the branch `main` is deployed to the namespace `project`, and any other branch to a namespace with the same name as the branch. Deleting a branch deletes its environment.
 
 ## Endpoints
 
@@ -80,6 +80,20 @@ It:
 
 The workflow assumes that branch names are valid namespace names.
 
+## Automatic deletion of environments
+
+The workflow `.github/workflows/delete-environment.yaml` runs when a branch is deleted from GitHub. It deletes the namespace with the same name as the branch. Deleting the namespace deletes everything in it, including the Gateway with its load balancer and the persistent disks of the PersistentVolumeClaims.
+
+Details:
+
+- The workflow is triggered by the `delete` event. For this event, `github.ref_name` is the default branch, so the name of the deleted branch is read from `github.event.ref`.
+- The `delete` event also fires when a tag is deleted; the job runs only when `github.event.ref_type` is `branch`.
+- GitHub runs this event only with the workflow file on the default branch, so the workflow must be on `main`.
+- Protected namespaces are never deleted: `main`, `project`, `exercises`, `default` and the system namespaces `kube-*`, `gke-*` and `gmp-*`. For these names the workflow fails on purpose, so that the attempt is visible.
+- `--ignore-not-found` lets the workflow succeed when the branch never had an environment.
+
+Wait until the deployment of a branch has finished before deleting the branch. Otherwise the running deployment may create the namespace again after it has been deleted.
+
 ### Branch environments
 
 A new branch creates a new, independent environment with its own database, which starts empty. To test a change in its own environment:
@@ -91,24 +105,27 @@ git push -u origin featx
 kubectl get gateway -n featx
 ```
 
-An environment keeps running, with its load balancer and persistent disks, until its namespace is deleted:
+Deleting the branch from GitHub removes the environment:
 
 ```bash
-kubectl delete namespace featx
 git push origin --delete featx
+gh run list --workflow=delete-environment.yaml
+kubectl get namespace featx
 ```
+
+Deleting only the local branch (`git branch -D featx`) does not trigger the workflow.
 
 ### Authentication without stored keys
 
 No service account key is stored in GitHub. Instead:
 
-- The Google Cloud service account `github-actions-sa` has the roles `roles/artifactregistry.writer` (push images) and `roles/container.admin` (deploy to the cluster).
+- The Google Cloud service account `github-actions-sa` has the roles `roles/artifactregistry.writer` (push images) and `roles/container.admin` (deploy to the cluster and delete namespaces).
 - The Workload Identity Pool `github-pool` has the OIDC provider `github-provider`, which trusts tokens issued by GitHub Actions and accepts only the repository `11211Patrick/Kubernetes1`.
 - The repository is allowed to impersonate the service account with `roles/iam.workloadIdentityUser`.
 
 On every run, GitHub issues a short-lived token for the workflow (`permissions: id-token: write`), and Google Cloud exchanges it for a short-lived token of the service account.
 
-The job uses the GitHub environment `GKE_PROJECT`, which contains these secrets:
+Both workflows use the GitHub environment `GKE_PROJECT`, which contains these secrets:
 
 | Secret | Content |
 |---|---|
@@ -121,7 +138,7 @@ The job uses the GitHub environment `GKE_PROJECT`, which contains these secrets:
 
 ### One-time setup of the cluster
 
-The workflow deploys to an existing cluster. Create the cluster with the Gateway API enabled (`--gateway-api=standard`).
+The workflows work with an existing cluster. Create the cluster with the Gateway API enabled (`--gateway-api=standard`).
 
 The database backup in `project` also needs the Secret `storage-sa-key`, which is created by hand; see `../todo_backend/README.md`.
 
@@ -158,10 +175,11 @@ gcloud container clusters delete <cluster-name> --zone=<zone>
 gcloud compute disks list
 ```
 
-Without a cluster, the workflow fails at the step that gets the cluster credentials. It can be disabled meanwhile:
+Without a cluster, the workflows fail at the step that gets the cluster credentials. They can be disabled meanwhile:
 
 ```bash
 gh workflow disable "Release the project"
+gh workflow disable "Delete the environment of a branch"
 ```
 
 Artifact Registry is not free. Delete the Docker repository when it is no longer needed:

@@ -1,0 +1,51 @@
+name: Delete the environment of a branch
+
+on:
+  delete:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GKE_CLUSTER: dwk-cluster
+  GKE_ZONE: asia-east1-b
+  BRANCH: ${{ github.event.ref }}
+
+jobs:
+  delete-environment:
+    name: Delete environment
+    if: github.event.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    environment: GKE_PROJECT
+    env:
+      PROJECT_ID: ${{ secrets.GKE_PROJECT }}
+
+    steps:
+      - name: Refuse to delete protected namespaces
+        run: |
+          case "$BRANCH" in
+            main|project|exercises|default|kube-*|gke-*|gmp-*)
+              echo "The namespace $BRANCH is protected and will not be deleted." >&2
+              exit 1
+              ;;
+          esac
+          echo "Deleting the environment of the branch $BRANCH"
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v3
+        with:
+          cluster_name: ${{ env.GKE_CLUSTER }}
+          project_id: ${{ env.PROJECT_ID }}
+          location: ${{ env.GKE_ZONE }}
+
+      - name: Delete the namespace
+        run: kubectl delete namespace "$BRANCH" --ignore-not-found --timeout=10m
