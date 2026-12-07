@@ -2,7 +2,7 @@
 
 The frontend of the project. It renders the todo page on the server, shows a random image and sends new todos to the todo backend with an HTML form.
 
-The project runs in the namespace `project` in Google Kubernetes Engine (GKE). It is deployed automatically with GitHub Actions and Kustomize.
+The project runs in Google Kubernetes Engine (GKE). It is deployed automatically with GitHub Actions and Kustomize, and every branch gets its own environment: the branch `main` is deployed to the namespace `project`, and any other branch to a namespace with the same name as the branch.
 
 ## Endpoints
 
@@ -30,6 +30,8 @@ The ConfigMap `todo-app-config` (`manifests/configmap.yaml`) is passed to the co
 
 All variables are required. The application stops at startup if one is missing.
 
+The Service names in the configuration are short names, so they are resolved within the namespace of the environment. Every environment uses its own backend and database.
+
 ## Storage
 
 The PersistentVolumeClaim `app-claim` (`manifests/persistentvolumeclaim.yaml`) has no `storageClassName`, so GKE creates a persistent disk from the default StorageClass.
@@ -42,7 +44,7 @@ The deployment therefore uses the `Recreate` strategy: the old pod is stopped be
 
 | Resource | File | Purpose |
 |---|---|---|
-| Gateway `project-gateway` | `manifests/gateway.yaml` | Entry point of the project: a Google Cloud external Application Load Balancer on port 80 |
+| Gateway `project-gateway` | `manifests/gateway.yaml` | Entry point of the environment: a Google Cloud external Application Load Balancer on port 80 |
 | HTTPRoute `todo-app-route` | `manifests/httproute.yaml` | `/` → `todo-app-svc:2345` |
 | HTTPRoute `todo-backend-route` | `../todo_backend/manifests/httproute.yaml` | `/todos` → `todo-backend-svc:2345` |
 | HealthCheckPolicy `todo-app-healthcheck` | `manifests/healthcheckpolicy.yaml` | Health check of `todo-app-svc` on `/healthz`, port 8080 |
@@ -51,24 +53,49 @@ The longer path `/todos` takes precedence, so the form posts go to the backend a
 
 `todo-app-svc` is a `ClusterIP` Service on port 2345 (target port 8080). The GKE Gateway sends traffic directly to the pods.
 
+Every environment has its own Gateway and therefore its own load balancer and IP address:
+
+```bash
+kubectl get gateway -n <namespace>
+```
+
 These manifests target GKE. To run the project in a local k3d cluster with Ingress, use the version tagged `2.10`.
 
 ## Automatic deployment
 
-The workflow `.github/workflows/main.yaml` runs on every push to `main` that changes the project: `todo_app/`, `todo_backend/`, `todo_cronjob/`, `namespaces/project.yaml`, `kustomization.yaml` or the workflow itself.
+The workflow `.github/workflows/main.yaml` runs on every push to any branch that changes the project: `todo_app/`, `todo_backend/`, `todo_cronjob/`, `namespaces/project.yaml`, `kustomization.yaml` or the workflow itself. Pushing a tag does not run it.
 
 It:
 
 1. authenticates to Google Cloud with Workload Identity Federation and gets the credentials of the GKE cluster,
 2. builds the images of the todo app and the todo backend, tagged `<branch>-<commit SHA>`,
 3. pushes them to the Docker repository `my-repository` in Google Artifact Registry (`asia-east1-docker.pkg.dev`),
-4. replaces the images `patrick11211/todo-app` and `patrick11211/todo-backend` in `kustomization.yaml` with the new ones using `kustomize edit set image` (only on the runner; the file in the repository is not changed),
-5. applies the result to the cluster and waits until both deployments are rolled out.
+4. chooses the namespace: `project` for the branch `main`, otherwise the name of the branch,
+5. creates the namespace and the Secret `postgres-secret` in it if they do not exist yet,
+6. modifies `kustomization.yaml` on the runner (the file in the repository is not changed) with `kustomize edit`:
+   - `set namespace` puts every resource, including the Namespace object itself, into the chosen namespace,
+   - for branches other than `main`, `remove resource` leaves out the database backup CronJob,
+   - `set image` replaces the images with the new ones,
+7. applies the result to the cluster and waits until both deployments are rolled out.
 
-Every commit gets a unique image tag, so every push changes the deployments, and the running version can be traced back to a commit:
+The workflow assumes that branch names are valid namespace names.
+
+### Branch environments
+
+A new branch creates a new, independent environment with its own database, which starts empty. To test a change in its own environment:
 
 ```bash
-kubectl get deployments -n project -o wide
+git switch -c featx
+# make the change and commit it
+git push -u origin featx
+kubectl get gateway -n featx
+```
+
+An environment keeps running, with its load balancer and persistent disks, until its namespace is deleted:
+
+```bash
+kubectl delete namespace featx
+git push origin --delete featx
 ```
 
 ### Authentication without stored keys
@@ -88,26 +115,27 @@ The job uses the GitHub environment `GKE_PROJECT`, which contains these secrets:
 | `GKE_PROJECT` | Google Cloud project ID |
 | `SERVICE_ACCOUNT` | `github-actions-sa@<project-id>.iam.gserviceaccount.com` |
 | `WORKLOAD_IDENTITY_PROVIDER` | `projects/<project-number>/locations/global/workloadIdentityPools/github-pool/providers/github-provider` |
+| `POSTGRES_PASSWORD` | Password of the Postgres databases, used to create `postgres-secret` in every environment |
+
+`POSTGRES_PASSWORD` must match the password the database in `project` was initialized with, because Postgres reads `POSTGRES_PASSWORD` only when the data directory is created.
 
 ### One-time setup of the cluster
 
-The workflow deploys to an existing cluster. Before the first run, create the cluster with the Gateway API enabled (`--gateway-api=standard`), then create the namespace and the database Secret, which is not stored in the repository:
+The workflow deploys to an existing cluster. Create the cluster with the Gateway API enabled (`--gateway-api=standard`).
 
-```bash
-gcloud container clusters get-credentials <cluster-name> --zone=<zone>
-kubectl apply -f namespaces/project.yaml
-kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
-```
+The database backup in `project` also needs the Secret `storage-sa-key`, which is created by hand; see `../todo_backend/README.md`.
 
 If a pod cannot pull its image from Artifact Registry, give the default compute service account of the nodes the role `roles/artifactregistry.reader`.
 
 ## Manual deployment with Kustomize
 
-The project can also be deployed by hand from the root of the repository with `kustomization.yaml`, which lists the manifests of the todo app, the todo backend, the wiki todo CronJob and the namespace:
+The project can also be deployed by hand to the namespace `project` from the root of the repository with `kustomization.yaml`, which lists the manifests of the todo app, the todo backend, the CronJobs and the namespace:
 
 ```bash
 kubectl config current-context
 kubectl kustomize .
+kubectl apply -f namespaces/project.yaml
+kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
 kubectl apply -k .
 ```
 
@@ -116,12 +144,14 @@ A manual deployment uses the image tags in `kustomization.yaml` (the Docker Hub 
 
 ### Clean up
 
+Delete every environment, including `project`, and wait until the namespaces are gone, so that the load balancers and the persistent disks are removed:
+
 ```bash
-kubectl delete -k .
-kubectl get namespace project
+kubectl get namespaces
+kubectl delete namespace <namespace>
 ```
 
-Wait until the namespace is gone, so that the load balancer and the persistent disks are removed, then delete the cluster and check that no disks are left:
+Then delete the cluster and check that no disks are left:
 
 ```bash
 gcloud container clusters delete <cluster-name> --zone=<zone>

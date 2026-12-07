@@ -29,3 +29,4 @@
 - [3.4.](https://github.com/11211Patrick/Kubernetes1/tree/3.4/ping_pong)
 - [3.5.](https://github.com/11211Patrick/Kubernetes1/tree/3.5)
 - [3.6.](https://github.com/11211Patrick/Kubernetes1/tree/3.6)
+- [3.7.](https://github.com/11211Patrick/Kubernetes1/tree/3.7)
