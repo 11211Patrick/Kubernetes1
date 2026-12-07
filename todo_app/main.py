@@ -42,7 +42,7 @@ PAGE = """<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <h1>Todo app</h1>
+  <h1>Todo app ()</h1>
   <img class="image" src="/image" alt="Random image">
 
   <form class="form" action="{post_url}" method="POST">
