@@ -30,3 +30,4 @@
 - [3.5.](https://github.com/11211Patrick/Kubernetes1/tree/3.5)
 - [3.6.](https://github.com/11211Patrick/Kubernetes1/tree/3.6)
 - [3.7.](https://github.com/11211Patrick/Kubernetes1/tree/3.7)
+- [3.8.](https://github.com/11211Patrick/Kubernetes1/tree/3.8)
