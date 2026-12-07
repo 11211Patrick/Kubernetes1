@@ -17,8 +17,10 @@ resources:
   - todo_backend/manifests/service.yaml
   - todo_backend/manifests/httproute.yaml
   - todo_backend/manifests/healthcheckpolicy.yaml
+  - todo_backend/manifests/backup-cronjob.yaml
   - todo_cronjob/manifests/configmap.yaml
   - todo_cronjob/manifests/cronjob.yaml
+  
 images:
   - name: patrick11211/todo-app
     newTag: "3.5"

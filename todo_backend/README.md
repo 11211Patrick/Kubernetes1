@@ -2,7 +2,7 @@
 
 The backend of the project. It stores the todos in a Postgres database and serves them as JSON.
 
-The backend and the database run in the namespace `project` in Google Kubernetes Engine (GKE). The project is deployed with Kustomize; see `../todo_app/README.md`.
+The backend and the database run in the namespace `project` in Google Kubernetes Engine (GKE). The project is deployed with Kustomize and GitHub Actions; see `../todo_app/README.md`.
 
 ## Endpoints
 
@@ -32,6 +32,63 @@ A new GKE persistent disk contains a `lost+found` directory, and Postgres refuse
 
 The todos are stored in the table `todos (id SERIAL, content TEXT, created_at TIMESTAMPTZ)`. All queries are parameterized.
 
+## Backups
+
+The CronJob `todo-backup-cronjob` (`manifests/backup-cronjob.yaml`) backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
+
+Each run is a pod with two steps that share an `emptyDir` volume:
+
+1. The init container `dump` (`postgres:16`) runs `pg_dump` and writes the backup to `/backup/backup.sql`. It reads the connection settings from the ConfigMap `todo-backend-config` and the password from the Secret `postgres-secret`.
+2. The container `upload` (`google/cloud-sdk:slim`) starts only after the dump has succeeded. It authenticates as a service account and uploads the file as `backup-<date>-<time>.sql`.
+
+The time is part of the file name, so every run creates a new object. Overwriting an existing object would also require permission to delete objects.
+
+### Access to Cloud Storage
+
+The upload uses the Google Cloud service account `todo-backup-sa`. It has the roles `roles/storage.objectCreator` and `roles/storage.objectViewer` on the backup bucket only, not on the whole project.
+
+Its JSON key is stored in the Kubernetes Secret `storage-sa-key` and mounted as the file `/var/secrets/google/key.json`. The key is never stored in the repository; `key.json` is listed in `.gitignore`.
+
+One-time setup (replace the project ID and the bucket name as needed):
+
+```bash
+PROJECT_ID=$(gcloud config get project)
+BUCKET=patrick11211-todo-backups
+SA=todo-backup-sa@$PROJECT_ID.iam.gserviceaccount.com
+
+gcloud storage buckets create gs://$BUCKET --location=asia-east1 --uniform-bucket-level-access
+gcloud iam service-accounts create todo-backup-sa --display-name="Todo backup CronJob"
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member="serviceAccount:$SA" --role="roles/storage.objectCreator"
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member="serviceAccount:$SA" --role="roles/storage.objectViewer"
+
+gcloud iam service-accounts keys create /tmp/key.json --iam-account=$SA
+kubectl create secret generic storage-sa-key -n project --from-file=key.json=/tmp/key.json
+rm /tmp/key.json
+```
+
+A safer alternative is Workload Identity, which lets the pod authenticate without a stored key.
+
+### Run a backup manually
+
+```bash
+kubectl create job todo-backup-manual --from=cronjob/todo-backup-cronjob -n project
+kubectl logs job/todo-backup-manual -n project -c dump
+kubectl logs job/todo-backup-manual -n project -c upload
+gcloud storage ls gs://patrick11211-todo-backups
+```
+
+The backups can also be downloaded in the Google Cloud console under Cloud Storage → Buckets.
+
+### Restore a backup
+
+```bash
+gcloud storage cp gs://patrick11211-todo-backups/<backup-file> backup.sql
+kubectl cp backup.sql project/postgres-stset-0:/tmp/backup.sql
+kubectl exec -it postgres-stset-0 -n project -- psql -U postgres -d postgres -f /tmp/backup.sql
+```
+
+The backup contains `CREATE TABLE` statements, so it should be restored into an empty database.
+
 ## Configuration
 
 The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to the container with `envFrom`:
@@ -53,11 +110,13 @@ Postgres reads the same value as `POSTGRES_PASSWORD`.
 
 These manifests target GKE. To run the project in a local k3d cluster with Ingress, use the version tagged `2.10`.
 
-## Build and push the image
+## Build and push the image manually
+
+The image is built and deployed automatically by GitHub Actions. To build it by hand:
 
 ```bash
-docker build -t patrick11211/todo-backend:3.5 .
-docker push patrick11211/todo-backend:3.5
+docker build -t patrick11211/todo-backend:<tag> .
+docker push patrick11211/todo-backend:<tag>
 ```
 
 ## Run locally

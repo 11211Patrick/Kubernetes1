@@ -3,7 +3,7 @@ name: Release the project
 on:
   push:
     branches:
-      - main
+      - "**"
     paths:
       - "todo_app/**"
       - "todo_backend/**"
@@ -70,14 +70,35 @@ jobs:
           docker push $TODO_APP_IMAGE
           docker push $TODO_BACKEND_IMAGE
 
+      - name: Choose the namespace
+        run: |
+          if [ "$BRANCH" = "main" ]; then
+            echo "NAMESPACE=project" >> $GITHUB_ENV
+          else
+            echo "NAMESPACE=$BRANCH" >> $GITHUB_ENV
+          fi
+
+      - name: Create the namespace and the database Secret
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+        run: |
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic postgres-secret -n "$NAMESPACE" \
+            --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v3
 
       - name: Deploy
         run: |-
+          kustomize edit set namespace "$NAMESPACE"
+          if [ "$NAMESPACE" != "project" ]; then
+            kustomize edit remove resource todo_backend/manifests/backup-cronjob.yaml
+          fi
           kustomize edit set image patrick11211/todo-app=$TODO_APP_IMAGE
           kustomize edit set image patrick11211/todo-backend=$TODO_BACKEND_IMAGE
           kustomize build . | kubectl apply -f -
-          kubectl rollout status deployment todo-app-dep -n project
-          kubectl rollout status deployment todo-backend-dep -n project
-          kubectl get services -n project -o wide
+          kubectl rollout status deployment todo-app-dep -n "$NAMESPACE"
+          kubectl rollout status deployment todo-backend-dep -n "$NAMESPACE"
+          kubectl get gateway -n "$NAMESPACE"
