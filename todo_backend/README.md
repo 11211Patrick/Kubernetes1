@@ -2,7 +2,7 @@
 
 The backend of the project. It stores the todos in a Postgres database and serves them as JSON.
 
-The backend and the database run in the namespace `project` in Google Kubernetes Engine (GKE). The project is deployed with Kustomize and GitHub Actions; see `../todo_app/README.md`.
+The backend and the database run in Google Kubernetes Engine (GKE). The branch `main` is deployed to the namespace `project`. The project is deployed with Kustomize and GitHub Actions; see `../todo_app/README.md`.
 
 ## Endpoints
 
@@ -22,6 +22,33 @@ level=warning event=todo_rejected reason=too_long length=180
 
 Events: `todo_received`, `todo_rejected` (`reason=empty` or `reason=too_long`), `todo_created`, `database_error` and `http_request`.
 
+In the local k3d cluster with Loki and Grafana (version tagged `2.10`), the rejected todos were found in Grafana; see `grafana-rejected-todos.png`.
+
+### Logs in Google Cloud Logging
+
+In GKE, a logging agent on every node collects the stdout and stderr of the containers and stores them in Cloud Logging, together with Kubernetes metadata such as the cluster, namespace, pod and container name. Workload logging is enabled by default; it can be checked with:
+
+```bash
+gcloud container clusters describe <cluster-name> --format="value(loggingConfig.componentConfig.enableComponents)"
+```
+
+The output should include `WORKLOADS`.
+
+To find the logs of the backend, open **Logging → Logs Explorer** in the Google Cloud console and run this query:
+
+```
+resource.type="k8s_container"
+resource.labels.cluster_name="dwk-cluster"
+resource.labels.namespace_name="project"
+resource.labels.container_name="todo-backend"
+```
+
+Adding `textPayload:"todo_"` keeps only the log lines about todos. The same logs are also shown in **Kubernetes Engine → Workloads → todo-backend-dep → Logs**.
+
+The logs when a new todo is created (`todo_received` followed by `todo_created`):
+
+![Logs in Google Cloud Logging when a new todo is created](gke-logs-todo-created.png)
+
 ## Database
 
 Postgres runs as a StatefulSet (`manifests/postgres-statefulset.yaml`) with a headless Service `postgres-svc` (`manifests/postgres-service.yaml`).
@@ -34,7 +61,7 @@ The todos are stored in the table `todos (id SERIAL, content TEXT, created_at TI
 
 ## Backups
 
-The CronJob `todo-backup-cronjob` (`manifests/backup-cronjob.yaml`) backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
+The CronJob `todo-backup-cronjob` (`manifests/backup-cronjob.yaml`) backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`. It is deployed only for the branch `main`.
 
 Each run is a pod with two steps that share an `emptyDir` volume:
 
@@ -62,9 +89,11 @@ gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member="serviceAcco
 gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member="serviceAccount:$SA" --role="roles/storage.objectViewer"
 
 gcloud iam service-accounts keys create /tmp/key.json --iam-account=$SA
-kubectl create secret generic storage-sa-key -n project --from-file=key.json=/tmp/key.json
+kubectl create secret generic storage-sa-key -n project --from-file=key.json=/tmp/key.json --dry-run=client -o yaml | kubectl apply -f -
 rm /tmp/key.json
 ```
+
+A newly created service account can take a minute to become visible to Cloud Storage. If a binding fails with "does not exist", wait and run it again.
 
 A safer alternative is Workload Identity, which lets the pod authenticate without a stored key.
 
@@ -87,7 +116,7 @@ kubectl cp backup.sql project/postgres-stset-0:/tmp/backup.sql
 kubectl exec -it postgres-stset-0 -n project -- psql -U postgres -d postgres -f /tmp/backup.sql
 ```
 
-The backup contains `CREATE TABLE` statements, so it should be restored into an empty database.
+The backup contains `CREATE TABLE` statements, so it should be restored into an empty database. It starts with the psql meta-command `\restrict`, so it must be restored with psql 16.10 or later.
 
 ## Configuration
 
@@ -98,8 +127,12 @@ The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to th
 - `REDIRECT_URL`: where the browser is redirected after a POST (`/`)
 - `PGHOST`, `PGUSER`, `PGDATABASE`: database connection
 
-`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository.
+`PGPASSWORD` is read from the Secret `postgres-secret`, which is created by the deployment workflow in every environment and is not included in the repository.
 Postgres reads the same value as `POSTGRES_PASSWORD`.
+
+## Resources
+
+The requests and limits of the backend, Postgres and the backup containers are listed in `../todo_app/README.md`.
 
 ## Gateway API
 
