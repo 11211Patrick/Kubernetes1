@@ -29,7 +29,14 @@ spec:
           - name: log-files
             mountPath: /usr/src/app/files
         - name: read-string
-          image: patrick11211/read-string:3.2
+          image: patrick11211/read-string:4.1
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
           env:
             - name: MESSAGE
               valueFrom:

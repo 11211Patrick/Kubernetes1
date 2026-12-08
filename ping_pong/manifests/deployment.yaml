@@ -15,7 +15,14 @@ spec:
     spec:
       containers:
         - name: ping-pong
-          image: patrick11211/ping-pong:3.4
+          image: patrick11211/ping-pong:4.1
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
           env:
             - name: PGHOST
               value: postgres-svc
