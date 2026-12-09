@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -23,6 +24,8 @@ IMAGE_DIR = require_env("IMAGE_DIR")
 IMAGE_URL = require_env("IMAGE_URL")
 CACHE_SECONDS = int(require_env("CACHE_SECONDS"))
 IMAGE_PATH = os.path.join(IMAGE_DIR, "image.jpg")
+TODO_BACKEND_READY_URL = require_env("TODO_BACKEND_READY_URL")
+HEALTHY = True
 
 PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -39,6 +42,8 @@ PAGE = """<!DOCTYPE html>
     ul {{ list-style: none; padding: 0; }}
     li {{ padding: 14px; margin-bottom: 8px; background: #f7f7f7; border-left: 4px solid #5cb85c; }}
     .error {{ color: #c0392b; text-align: center; }}
+    .break {{ text-align: center; margin-top: 32px; }}
+    .break button {{ padding: 10px 20px; font-size: 16px; background: #c0392b; color: white; border: none; border-radius: 4px; cursor: pointer; }}
   </style>
 </head>
 <body>
@@ -49,9 +54,12 @@ PAGE = """<!DOCTYPE html>
     <input type="text" name="todo" maxlength="{max_length}" required placeholder="Enter a new todo (max {max_length} characters)">
     <button type="submit">Send</button>
   </form>
-
+  
   <h2>Todos</h2>
-{todo_section}
+  {todo_section}
+  <form class="break" method="post" action="/break">
+    <button type="submit">break the app</button>
+  </form>
 </body>
 </html>
 """
@@ -95,6 +103,24 @@ def download_image():
     finally:
         download_lock.release()
 
+def backend_ready():
+    try:
+        with urllib.request.urlopen(TODO_BACKEND_READY_URL, timeout=2) as response:
+            return response.status == 200
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+FAILURE_PAGE = b"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>System Failure</title></head>
+<body>
+<h1>System Failure</h1>
+<p>The Todo App is currently unhealthy. Please wait for recovery.</p>
+</body>
+</html>
+"""
+
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, content_type, body, no_cache=False):
@@ -106,14 +132,37 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_simple(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        if getattr(self, "path", "") in ("/healthz", "/ready"):
+            return
+        super().log_message(format, *args)
+
     def do_GET(self):
-        if self.path == "/healthz":
-            body = b"ok"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        path = self.path.split("?", 1)[0]
+
+        if path == "/healthz":
+            if HEALTHY:
+                self.send_simple(200, "text/plain; charset=utf-8", b"ok")
+            else:
+                self.send_simple(500, "text/plain; charset=utf-8", b"unhealthy")
+            return
+
+        if path == "/ready":
+            if backend_ready():
+                self.send_simple(200, "text/plain; charset=utf-8", b"ready")
+            else:
+                self.send_simple(503, "text/plain; charset=utf-8", b"backend not ready")
+            return
+
+        if not HEALTHY:
+            self.send_simple(500, "text/html; charset=utf-8", FAILURE_PAGE)
             return
         
         if self.path == "/":
@@ -141,6 +190,18 @@ class Handler(BaseHTTPRequestHandler):
 
         else:
             self.send(404, "text/plain; charset=utf-8", b"Not found\n")
+
+    def do_POST(self):
+        global HEALTHY
+        if self.path == "/break":
+            HEALTHY = False
+            print("event=app_broken reason=break_button", flush=True)
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_simple(404, "text/plain; charset=utf-8", b"Not found")
 
 
 server = HTTPServer(("0.0.0.0", PORT), Handler)

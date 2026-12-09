@@ -9,7 +9,8 @@ on:
       - "todo_backend/**"
       - "todo_cronjob/**"
       - "namespaces/project.yaml"
-      - "kustomization.yaml"
+      - "namespaces/kustomization.yaml"
+      - "overlays/gke/**"
       - ".github/workflows/main.yaml"
 
 permissions:
@@ -91,10 +92,11 @@ jobs:
         uses: imranismail/setup-kustomize@v3
 
       - name: Deploy
+        working-directory: overlays/gke
         run: |-
           kustomize edit set namespace "$NAMESPACE"
           if [ "$NAMESPACE" != "project" ]; then
-            kustomize edit remove resource todo_backend/manifests/backup-cronjob.yaml
+            kustomize edit remove resource backup-cronjob.yaml
           fi
           kustomize edit set image patrick11211/todo-app=$TODO_APP_IMAGE
           kustomize edit set image patrick11211/todo-backend=$TODO_BACKEND_IMAGE

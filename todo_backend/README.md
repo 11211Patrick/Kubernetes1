@@ -2,14 +2,24 @@
 
 The backend of the project. It stores the todos in a Postgres database and serves them as JSON.
 
-The backend and the database run in Google Kubernetes Engine (GKE). The branch `main` is deployed to the namespace `project`. The project is deployed with Kustomize and GitHub Actions; see `../todo_app/README.md`.
+The backend and the database run in the namespace `project`. The project is deployed with Kustomize, to a local k3d cluster (`overlays/k3d`) or to Google Kubernetes Engine (`overlays/gke`); see `../todo_app/README.md`.
 
 ## Endpoints
 
 - `GET /todos`: responds with all todos as JSON. Used by the todo app inside the cluster.
 - `POST /todos`: creates a todo from the form field `todo` and redirects to `REDIRECT_URL` with status 303. Exposed through the Gateway, because the form in the browser posts here.
   A todo must be 1–140 characters long; otherwise it is rejected with status 400.
-- `/healthz`: responds with `ok` and status 200. Used as the health check of the GKE load balancer. It does not touch the database and is not logged.
+- `/healthz`: responds with `ok` and status 200. It does not touch the database. Used by the liveness probe and by the GKE load balancer health check.
+- `/ready`: responds with status 200 when the backend can connect to the database (it runs `SELECT 1`), and with status 503 otherwise. Used by the readiness probe and by the todo app's own `/ready`.
+
+`/healthz` and `/ready` are not logged.
+
+## Probes
+
+The deployment (`manifests/deployment.yaml`) has two probes on port 3000:
+
+- **Readiness**, `/ready`, every 5 seconds: while the database is not available, the pod is not ready and the Service sends no traffic to it. The container is not restarted, because restarting the backend cannot fix the database.
+- **Liveness**, `/healthz`, every 5 seconds, 3 failures: restarts the container only if the process itself stops responding. It does not check the database, so a database outage does not cause restarts.
 
 ## Logging
 
@@ -59,9 +69,9 @@ A new GKE persistent disk contains a `lost+found` directory, and Postgres refuse
 
 The todos are stored in the table `todos (id SERIAL, content TEXT, created_at TIMESTAMPTZ)`. All queries are parameterized.
 
-## Backups
+## Backups (GKE only)
 
-The CronJob `todo-backup-cronjob` (`manifests/backup-cronjob.yaml`) backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`. It is deployed only for the branch `main`.
+The CronJob `todo-backup-cronjob` (`../overlays/gke/backup-cronjob.yaml`) is part of the GKE overlay only, and is deployed only for the branch `main`. It backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
 
 Each run is a pod with two steps that share an `emptyDir` volume:
 
@@ -106,8 +116,6 @@ kubectl logs job/todo-backup-manual -n project -c upload
 gcloud storage ls gs://patrick11211-todo-backups
 ```
 
-The backups can also be downloaded in the Google Cloud console under Cloud Storage → Buckets.
-
 ### Restore a backup
 
 ```bash
@@ -127,7 +135,7 @@ The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to th
 - `REDIRECT_URL`: where the browser is redirected after a POST (`/`)
 - `PGHOST`, `PGUSER`, `PGDATABASE`: database connection
 
-`PGPASSWORD` is read from the Secret `postgres-secret`, which is created by the deployment workflow in every environment and is not included in the repository.
+`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository. In k3d it is created by hand; in GKE the deployment workflow creates it in every environment.
 Postgres reads the same value as `POSTGRES_PASSWORD`.
 
 ## Resources
@@ -136,20 +144,15 @@ The requests and limits of the backend, Postgres and the backup containers are l
 
 ## Gateway API
 
-`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000).
+`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000). The HTTPRoute `todo-backend-route` (`manifests/httproute.yaml`) routes `/todos` to it and is attached to the Gateway `project-gateway`.
 
-- The HTTPRoute `todo-backend-route` (`manifests/httproute.yaml`) routes `/todos` to it and is attached to the Gateway `project-gateway` defined in `../todo_app/manifests/gateway.yaml`.
-- The HealthCheckPolicy `todo-backend-healthcheck` (`manifests/healthcheckpolicy.yaml`) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve, and the load balancer would not send traffic to the backend.
+In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`../overlays/gke/todo-backend-healthcheckpolicy.yaml`) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve.
 
-These manifests target GKE. To run the project in a local k3d cluster with Ingress, use the version tagged `2.10`.
-
-## Build and push the image manually
-
-The image is built and deployed automatically by GitHub Actions. To build it by hand:
+## Build and push the image
 
 ```bash
-docker build -t patrick11211/todo-backend:<tag> .
-docker push patrick11211/todo-backend:<tag>
+docker build -t patrick11211/todo-backend:4.2 .
+docker push patrick11211/todo-backend:4.2
 ```
 
 ## Run locally
@@ -162,7 +165,7 @@ PORT=3000 TODO_MAX_LENGTH=140 REDIRECT_URL=http://localhost:8080/ \
 ```
 
 ```bash
-curl localhost:3000/healthz
+curl localhost:3000/ready
 curl -X POST --data-urlencode "todo=Buy milk" localhost:3000/todos
 curl localhost:3000/todos
 ```

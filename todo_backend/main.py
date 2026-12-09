@@ -69,10 +69,18 @@ def preview(text, limit=50):
     shortened = text if len(text) <= limit else text[:limit] + "..."
     return json.dumps(shortened, ensure_ascii=False)
 
+def database_ready():
+    try:
+        with psycopg.connect(connect_timeout=2) as conn:
+            conn.execute("SELECT 1")
+        return True
+    except psycopg.Error:
+        return False
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        if self.path == "/healthz":
+        if getattr(self, "path", "") in ("/healthz", "/ready"):
             return
         log.info("event=http_request client=%s request=%s", self.address_string(), json.dumps(format % args))
 
@@ -93,6 +101,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        if self.path == "/ready":
+            if database_ready():
+                self.send(200, "text/plain; charset=utf-8", b"ready\n")
+            else:
+                self.send(503, "text/plain; charset=utf-8", b"database not ready\n")
             return
         
         if self.path != "/todos":
