@@ -1,0 +1,17 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: cpu-usage
+  namespace: exercises
+spec:
+  metrics:
+    - name: cpu-usage
+      interval: 1m
+      count: 6
+      failureLimit: 0
+      successCondition: len(result) > 0 && result[0] < 0.1
+      provider:
+        prometheus:
+          address: http://prom-prometheus-server.monitoring.svc.cluster.local:80
+          query: |
+            sum(rate(container_cpu_usage_seconds_total{namespace="exercises", container!=""}[5m]))

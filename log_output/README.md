@@ -41,7 +41,7 @@ The applications are exposed with the Kubernetes Gateway API. k3d has no Gateway
 |---|---|---|
 | GatewayClass `eg` | `../k3d/gatewayclass.yaml` | Hands Gateways of the class `eg` to Envoy Gateway (`gateway.envoyproxy.io/gatewayclass-controller`) |
 | Gateway `exercises-gateway` | `manifests/gateway.yaml` | Entry point on port 80, which k3d maps to `localhost:8081` |
-| HTTPRoute `log-output-route` | `manifests/httproute.yaml` | `/status` → `log-output-svc:2345` |
+| HTTPRoute `log-output-route` | `manifests/route.yaml` | `/status` → `log-output-svc:2345` |
 | HTTPRoute `ping-pong-route` | `../ping_pong/manifests/httproute.yaml` | `/pingpong` → `ping-pong-svc:2346`, rewritten to `/` |
 
 `log-output-svc` is a `ClusterIP` Service on port 2345 (target port 3000).
