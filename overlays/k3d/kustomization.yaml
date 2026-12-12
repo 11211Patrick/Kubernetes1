@@ -7,6 +7,6 @@ resources:
   - ../../todo_cronjob/manifests
 images:
   - name: patrick11211/todo-app
-    newTag: "4.2"
+    newTag: "4.5"
   - name: patrick11211/todo-backend
-    newTag: "4.2"
+    newTag: "4.5"

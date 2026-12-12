@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import sys
 import urllib.parse
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -30,6 +31,11 @@ REDIRECT_URL = require_env("REDIRECT_URL")
 for name in ("PGHOST", "PGUSER", "PGDATABASE", "PGPASSWORD"):
     require_env(name)
 
+# PUT /todos/<id>, where <id> is a number
+TODO_PATH = re.compile(r"^/todos/(\d+)$")
+# The largest value of the SERIAL (integer) column
+MAX_ID = 2**31 - 1
+
 initialized = False
 
 
@@ -48,14 +54,16 @@ def ensure_table(conn):
         "  created_at TIMESTAMPTZ NOT NULL DEFAULT now()"
         ")"
     )
+    # Added in 4.5. An existing table gets the column, with done = false for the old rows.
+    conn.execute("ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE")
     initialized = True
 
 
 def list_todos():
     with connect() as conn:
         ensure_table(conn)
-        rows = conn.execute("SELECT content FROM todos ORDER BY id").fetchall()
-        return [row[0] for row in rows]
+        rows = conn.execute("SELECT id, content, done FROM todos ORDER BY id").fetchall()
+        return [{"id": row[0], "content": row[1], "done": row[2]} for row in rows]
 
 
 def add_todo(content):
@@ -63,6 +71,16 @@ def add_todo(content):
         ensure_table(conn)
         row = conn.execute("INSERT INTO todos (content) VALUES (%s) RETURNING id", (content,)).fetchone()
         return row[0]
+
+def mark_done(todo_id):
+    with connect() as conn:
+        ensure_table(conn)
+        row = conn.execute(
+            "UPDATE todos SET done = TRUE WHERE id = %s RETURNING id, content, done", (todo_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {"id": row[0], "content": row[1], "done": row[2]}
 
 
 def preview(text, limit=50):
@@ -153,6 +171,33 @@ class Handler(BaseHTTPRequestHandler):
 
         log.info("event=todo_created id=%d todo=%s", todo_id, json.dumps(todo, ensure_ascii=False))
         self.send(303, "text/plain; charset=utf-8", b"Created\n", {"Location": REDIRECT_URL})
+
+    def do_PUT(self):
+        # The request body is not used, but it is read so that it does not stay in the connection
+        length = int(self.headers.get("Content-Length", 0))
+        if length:
+            self.rfile.read(length)
+
+        match = TODO_PATH.match(self.path)
+        if not match or int(match.group(1)) > MAX_ID:
+            self.send(404, "text/plain; charset=utf-8", b"Not found\n")
+            return
+        todo_id = int(match.group(1))
+
+        try:
+            todo = mark_done(todo_id)
+        except psycopg.Error as e:
+            log.error("event=database_error operation=update error=%s", json.dumps(str(e)))
+            self.send(503, "text/plain; charset=utf-8", b"Database unavailable\n")
+            return
+
+        if todo is None:
+            log.warning("event=todo_not_found id=%d", todo_id)
+            self.send(404, "text/plain; charset=utf-8", b"Todo not found\n")
+            return
+
+        log.info("event=todo_done id=%d todo=%s", todo_id, preview(todo["content"]))
+        self.send(200, "application/json", json.dumps(todo).encode("utf-8"))
 
 
 server = HTTPServer(("0.0.0.0", PORT), Handler)

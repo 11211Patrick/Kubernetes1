@@ -1,6 +1,6 @@
 # Todo app
 
-The frontend of the project. It renders the todo page on the server, shows a random image and sends new todos to the todo backend with an HTML form.
+The frontend of the project. It renders the todo page on the server, shows a random image, sends new todos to the todo backend with an HTML form, and lets the user mark todos as done.
 
 The project is deployed with Kustomize, using a common base and one overlay per environment:
 
@@ -9,7 +9,7 @@ The project is deployed with Kustomize, using a common base and one overlay per 
 
 ## Endpoints
 
-- `/`: the todo page. The todos are fetched from the todo backend when the page is rendered. The page has a "break the app" button.
+- `/`: the todo page. The todos are fetched from the todo backend when the page is rendered. Each todo that is not done has a "Mark done" button, and the page has a "break the app" button.
 - `/image`: the cached random image.
 - `/healthz`: responds with `ok` and status 200 while the app is healthy, and with status 500 after it has been broken. Used by the liveness probe.
 - `/ready`: responds with status 200 when the todo backend is ready (`TODO_BACKEND_READY_URL` responds with 200), and with status 503 otherwise. Used by the readiness probe.
@@ -17,6 +17,23 @@ The project is deployed with Kustomize, using a common base and one overlay per 
 - `/shutdown`: stops the server, used to test that the image survives a container restart.
 
 `/healthz` and `/ready` are not written to the log, because they are called every few seconds.
+
+## Marking todos as done
+
+The todo backend returns every todo with an `id` and a `done` field. The page shows them in two ways:
+
+- A todo that is not done has a "Mark done" button.
+- A todo that is done is shown in grey and struck through, with the text "Done" instead of the button.
+
+Marking a todo as done is a `PUT /todos/<id>` request to the todo backend. An HTML form can only send GET and POST requests, so the button cannot be a form like "Send". Instead, a short script on the page sends the request with `fetch`:
+
+```javascript
+fetch("/todos" + "/" + button.dataset.id, { method: "PUT" })
+```
+
+The id comes from the attribute `data-id` of the button, and `/todos` is `TODO_POST_URL`. The request goes from the browser to the Gateway, which routes every path under `/todos` to the todo backend. When the backend responds with a success status, the script reloads the page, and the todo is shown as done. If the request fails, the button is enabled again and an alert shows the status.
+
+The backend and the todo app of version 4.5 must be deployed together, because the format of the backend's `GET /todos` changed from a list of strings to a list of objects; see `../todo_backend/README.md`.
 
 ## Health checks and probes
 
@@ -105,7 +122,7 @@ Usage was measured in GKE with `kubectl top pods -n project --containers`, once 
 | `manifests` | The todo app: ConfigMap, PVC, Deployment, Service, Gateway `project-gateway` (class `eg`) and HTTPRoute `todo-app-route` |
 | `../todo_backend/manifests` | The backend, Postgres and the HTTPRoute `todo-backend-route` |
 | `../todo_cronjob/manifests` | The wiki todo CronJob |
-| `../overlays/k3d` | The base, with the Docker Hub images `patrick11211/todo-app:4.2` and `patrick11211/todo-backend:4.2` |
+| `../overlays/k3d` | The base, with the Docker Hub images `patrick11211/todo-app:4.5` and `patrick11211/todo-backend:4.5` |
 | `../overlays/gke` | The base, plus the GKE HealthCheckPolicies and the database backup CronJob, with the Gateway patched to `gke-l7-global-external-managed` |
 
 Each base directory has its own `kustomization.yaml`, because an overlay may read files only in or below its own directory, but it may reference other directories that contain a `kustomization.yaml`. The base cannot be the root of the repository, because Kustomize rejects an overlay that references a parent of its own directory.
@@ -183,8 +200,8 @@ gcloud compute disks list
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/todo-app:4.2 .
-docker push patrick11211/todo-app:4.2
+docker build -t patrick11211/todo-app:4.5 .
+docker push patrick11211/todo-app:4.5
 ```
 
 ## Run locally
@@ -205,3 +222,5 @@ curl -i localhost:8080/healthz
 ```
 
 The last command responds with status 500, because the app has been broken. Locally there is no liveness probe, so restart the program to make it healthy again.
+
+Locally the page and the backend run on different ports, so they are different origins for the browser. The browser does not allow the page to send a PUT request to another origin unless the backend allows it with CORS headers, which it does not send. The "Mark done" button therefore works only through the Gateway, where both are on the same address. Locally, a todo can be marked as done with `curl -X PUT localhost:3000/todos/<id>`.

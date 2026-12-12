@@ -1,18 +1,36 @@
 # Todo backend
 
-The backend of the project. It stores the todos in a Postgres database and serves them as JSON.
+The backend of the project. It stores the todos in a Postgres database, serves them as JSON and marks them as done.
 
 The backend and the database run in the namespace `project`. The project is deployed with Kustomize, to a local k3d cluster (`overlays/k3d`) or to Google Kubernetes Engine (`overlays/gke`); see `../todo_app/README.md`.
 
 ## Endpoints
 
-- `GET /todos`: responds with all todos as JSON. Used by the todo app inside the cluster.
+- `GET /todos`: responds with all todos as JSON, for example `[{"id": 1, "content": "Buy milk", "done": false}]`. Used by the todo app inside the cluster.
 - `POST /todos`: creates a todo from the form field `todo` and redirects to `REDIRECT_URL` with status 303. Exposed through the Gateway, because the form in the browser posts here.
   A todo must be 1–140 characters long; otherwise it is rejected with status 400.
+- `PUT /todos/<id>`: marks the todo as done and responds with the updated todo as JSON, for example `{"id": 1, "content": "Buy milk", "done": true}`. Exposed through the Gateway, because the "Mark done" button in the browser sends it.
+  If no todo has the id, or the id is not a number, it responds with status 404.
 - `/healthz`: responds with `ok` and status 200. It does not touch the database. Used by the liveness probe and by the GKE load balancer health check.
 - `/ready`: responds with status 200 when the backend can connect to the database (it runs `SELECT 1`), and with status 503 otherwise. Used by the readiness probe and by the todo app's own `/ready`.
 
 `/healthz` and `/ready` are not logged.
+
+## Marking a todo as done
+
+Each todo has a `done` field, which is `false` when the todo is created. `PUT /todos/<id>` sets it to `true`:
+
+```bash
+curl -X PUT localhost:3000/todos/1
+```
+
+```json
+{"id": 1, "content": "Buy milk", "done": true}
+```
+
+PUT is used, because the request sets the todo to a known state: sending the same request again gives the same result. Marking a todo that is already done responds with status 200 and changes nothing. The request body is not used.
+
+The id must be a number that fits in the `id` column. Any other path under `/todos/` responds with status 404, and so does an id that no todo has.
 
 ## Probes
 
@@ -30,7 +48,7 @@ level=info event=todo_created id=5
 level=warning event=todo_rejected reason=too_long length=180
 ```
 
-Events: `todo_received`, `todo_rejected` (`reason=empty` or `reason=too_long`), `todo_created`, `database_error` and `http_request`.
+Events: `todo_received`, `todo_rejected` (`reason=empty` or `reason=too_long`), `todo_created`, `todo_done`, `todo_not_found`, `database_error` and `http_request`.
 
 In the local k3d cluster with Loki and Grafana (version tagged `2.10`), the rejected todos were found in Grafana; see `grafana-rejected-todos.png`.
 
@@ -67,7 +85,17 @@ Its data is stored in a PersistentVolumeClaim created from `volumeClaimTemplates
 The volume is mounted at `/var/lib/postgresql/data`, but the data directory is set to the subdirectory `/var/lib/postgresql/data/pgdata` with the environment variable `PGDATA`.
 A new GKE persistent disk contains a `lost+found` directory, and Postgres refuses to initialize a data directory that is not empty.
 
-The todos are stored in the table `todos (id SERIAL, content TEXT, created_at TIMESTAMPTZ)`. All queries are parameterized.
+The todos are stored in the table `todos (id SERIAL, content TEXT, created_at TIMESTAMPTZ, done BOOLEAN)`. All queries are parameterized.
+
+The column `done` was added in version 4.5. `CREATE TABLE IF NOT EXISTS` does nothing when the table already exists, so the backend also runs this statement when it first connects to the database:
+
+```sql
+ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE
+```
+
+An existing table gets the column, and the existing todos get `done = false`. When the column already exists, the statement does nothing, so it is safe to run on every start.
+
+The format of `GET /todos` changed in the same version, from a list of strings to a list of objects. The todo app of version 4.5 expects the new format, so the backend and the todo app should be updated together. While only one of them has been updated, the page shows "Could not load todos.".
 
 ## Backups (GKE only)
 
@@ -144,15 +172,15 @@ The requests and limits of the backend, Postgres and the backup containers are l
 
 ## Gateway API
 
-`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000). The HTTPRoute `todo-backend-route` (`manifests/httproute.yaml`) routes `/todos` to it and is attached to the Gateway `project-gateway`.
+`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000). The HTTPRoute `todo-backend-route` (`manifests/httproute.yaml`) routes the path prefix `/todos` to it and is attached to the Gateway `project-gateway`. A path prefix matches whole path segments, so `/todos/1` is routed to the backend too, for every HTTP method.
 
 In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`../overlays/gke/todo-backend-healthcheckpolicy.yaml`) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve.
 
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/todo-backend:4.2 .
-docker push patrick11211/todo-backend:4.2
+docker build -t patrick11211/todo-backend:4.5 .
+docker push patrick11211/todo-backend:4.5
 ```
 
 ## Run locally
@@ -167,6 +195,8 @@ PORT=3000 TODO_MAX_LENGTH=140 REDIRECT_URL=http://localhost:8080/ \
 ```bash
 curl localhost:3000/ready
 curl -X POST --data-urlencode "todo=Buy milk" localhost:3000/todos
+curl localhost:3000/todos
+curl -X PUT localhost:3000/todos/1
 curl localhost:3000/todos
 ```
 

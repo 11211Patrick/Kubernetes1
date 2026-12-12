@@ -40,8 +40,11 @@ PAGE = """<!DOCTYPE html>
     .form input {{ flex: 1; padding: 10px; font-size: 16px; border: 2px solid #5cb85c; border-radius: 4px; }}
     .form button {{ padding: 10px 20px; font-size: 16px; background: #5cb85c; color: white; border: none; border-radius: 4px; cursor: pointer; }}
     ul {{ list-style: none; padding: 0; }}
-    li {{ padding: 14px; margin-bottom: 8px; background: #f7f7f7; border-left: 4px solid #5cb85c; }}
-    .error {{ color: #c0392b; text-align: center; }}
+    li {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; margin-bottom: 8px; background: #f7f7f7; border-left: 4px solid #5cb85c; }}
+    li.done {{ background: #eeeeee; border-left-color: #999999; }}
+    li.done .content {{ text-decoration: line-through; color: #888888; }}
+    .status {{ color: #3c763d; font-weight: bold; }}
+    .mark-done {{ padding: 6px 12px; font-size: 14px; background: #337ab7; color: white; border: none; border-radius: 4px; cursor: pointer; }}    .error {{ color: #c0392b; text-align: center; }}
     .break {{ text-align: center; margin-top: 32px; }}
     .break button {{ padding: 10px 20px; font-size: 16px; background: #c0392b; color: white; border: none; border-radius: 4px; cursor: pointer; }}
   </style>
@@ -60,6 +63,25 @@ PAGE = """<!DOCTYPE html>
   <form class="break" method="post" action="/break">
     <button type="submit">break the app</button>
   </form>
+  <script>
+    // An HTML form can only send GET or POST, so "Mark done" sends PUT /todos/<id> with fetch.
+    document.querySelectorAll(".mark-done").forEach(function (button) {{
+      button.addEventListener("click", function () {{
+        button.disabled = true;
+        fetch({todos_url} + "/" + button.dataset.id, {{ method: "PUT" }})
+          .then(function (response) {{
+            if (!response.ok) {{
+              throw new Error("status " + response.status);
+            }}
+            location.reload();
+          }})
+          .catch(function (error) {{
+            button.disabled = false;
+            alert("Could not mark the todo as done: " + error.message);
+          }});
+      }});
+    }});
+  </script>
 </body>
 </html>
 """
@@ -70,16 +92,26 @@ def fetch_todos():
         return json.loads(resp.read().decode("utf-8"))
 
 
+def render_todo(todo):
+    content = html.escape(todo["content"])
+    if todo["done"]:
+        return (f'    <li class="done"><span class="content">{content}</span>'
+                f'<span class="status">Done</span></li>')
+    return (f'    <li><span class="content">{content}</span>'
+            f'<button type="button" class="mark-done" data-id="{int(todo["id"])}">Mark done</button></li>')
+
+
 def render_page():
     try:
         todos = fetch_todos()
-        items = "\n".join(f"    <li>{html.escape(todo)}</li>" for todo in todos)
+        items = "\n".join(render_todo(todo) for todo in todos)
         todo_section = f"  <ul>\n{items}\n  </ul>"
     except Exception as e:
         print(f"Failed to fetch todos: {e}", flush=True)
         todo_section = '  <p class="error">Could not load todos.</p>'
     return PAGE.format(
         post_url=html.escape(TODO_POST_URL),
+        todos_url=json.dumps(TODO_POST_URL),
         max_length=TODO_MAX_LENGTH,
         todo_section=todo_section,
     )
