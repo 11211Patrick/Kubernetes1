@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - manifests/configmap.yaml
+  - manifests/deployment.yaml
+  - manifests/service.yaml
+  - manifests/gateway.yaml
+  - manifests/route.yaml
+images:
+  - name: patrick11211/generate-string
+    newTag: "1.10"
+  - name: patrick11211/read-string
+    newTag: "4.1"
