@@ -10,3 +10,5 @@ data:
   PGHOST: postgres-svc
   PGUSER: postgres
   PGDATABASE: postgres
+  NATS_URL: nats://nats:4222
+  NATS_SUBJECT: todos

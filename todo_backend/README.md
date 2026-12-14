@@ -1,6 +1,6 @@
 # Todo backend
 
-The backend of the project. It stores the todos in a Postgres database, serves them as JSON and marks them as done.
+The backend of the project. It stores the todos in a Postgres database, serves them as JSON and marks them as done. When a todo is created or marked as done, it publishes an event to NATS, which the broadcaster forwards to a chat service.
 
 The backend and the database run in the namespace `project`. The project is deployed with Kustomize, to a local k3d cluster (`overlays/k3d`) or to Google Kubernetes Engine (`overlays/gke`); see `../todo_app/README.md`.
 
@@ -32,6 +32,32 @@ PUT is used, because the request sets the todo to a known state: sending the sam
 
 The id must be a number that fits in the `id` column. Any other path under `/todos/` responds with status 404, and so does an id that no todo has.
 
+## Events in NATS
+
+When a todo is created (`POST /todos`) or marked as done (`PUT /todos/<id>`), the backend publishes a message to the NATS subject `NATS_SUBJECT` (`todos`):
+
+```json
+{"event": "created", "todo": {"id": 3, "content": "Buy milk", "done": false}}
+{"event": "done", "todo": {"id": 3, "content": "Buy milk", "done": true}}
+```
+
+The message is published only after the change has been saved in the database. The broadcaster (`../broadcaster`) subscribes to the subject and forwards the events to a chat service.
+
+The NATS client (`nats-py`) is based on `asyncio`, but the HTTP server of the backend is not. The NATS connection therefore runs in a background thread with its own event loop, and the request handlers hand each message over to that thread, waiting at most 2 seconds. The connection is opened when the backend starts and is kept open:
+
+- If NATS cannot be reached at startup, the backend retries every 5 seconds.
+- If the connection is lost later, the client reconnects automatically, without a limit on the number of attempts.
+
+Events are delivered at most once. If NATS is not connected, or publishing fails, the backend logs `nats_publish_skipped` or `nats_publish_failed`, and the request still succeeds: the todo is saved, but the event is lost. Missing a notification is acceptable, and the request never fails because of NATS.
+
+To watch the events, subscribe with the `nats-box` pod that the NATS Helm chart installs:
+
+```bash
+kubectl exec -n project -it deployment/nats-box -- nats sub todos -s nats://nats:4222
+```
+
+NATS is installed with Helm in k3d (see `../todo_app/README.md`). It is not installed in GKE, so there the backend only logs connection failures, and no events are sent.
+
 ## Probes
 
 The deployment (`manifests/deployment.yaml`) has two probes on port 3000:
@@ -49,6 +75,8 @@ level=warning event=todo_rejected reason=too_long length=180
 ```
 
 Events: `todo_received`, `todo_rejected` (`reason=empty` or `reason=too_long`), `todo_created`, `todo_done`, `todo_not_found`, `database_error` and `http_request`.
+
+Events about NATS: `nats_connected`, `nats_connect_failed`, `nats_disconnected`, `nats_reconnected`, `nats_error`, `todo_published`, `nats_publish_skipped` and `nats_publish_failed`.
 
 In the local k3d cluster with Loki and Grafana (version tagged `2.10`), the rejected todos were found in Grafana; see `grafana-rejected-todos.png`.
 
@@ -162,6 +190,8 @@ The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to th
 - `TODO_MAX_LENGTH`: maximum length of a todo (140)
 - `REDIRECT_URL`: where the browser is redirected after a POST (`/`)
 - `PGHOST`, `PGUSER`, `PGDATABASE`: database connection
+- `NATS_URL`: address of NATS (`nats://nats:4222`, the Service created by the NATS Helm chart)
+- `NATS_SUBJECT`: the subject of the events (`todos`)
 
 `PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository. In k3d it is created by hand; in GKE the deployment workflow creates it in every environment.
 Postgres reads the same value as `POSTGRES_PASSWORD`.
@@ -179,17 +209,19 @@ In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`../overlays/gke/todo-
 ## Build and push the image
 
 ```bash
-docker build -t patrick11211/todo-backend:4.5 .
-docker push patrick11211/todo-backend:4.5
+docker build -t patrick11211/todo-backend:4.6 .
+docker push patrick11211/todo-backend:4.6
 ```
 
 ## Run locally
 
 ```bash
 docker run --rm -d --name todo-db -e POSTGRES_PASSWORD=secret -p 5432:5432 postgres:16
+docker run --rm -d --name todo-nats -p 4222:4222 nats
 pip install -r requirements.txt
 PORT=3000 TODO_MAX_LENGTH=140 REDIRECT_URL=http://localhost:8080/ \
-  PGHOST=localhost PGUSER=postgres PGDATABASE=postgres PGPASSWORD=secret python main.py
+  PGHOST=localhost PGUSER=postgres PGDATABASE=postgres PGPASSWORD=secret \
+  NATS_URL=nats://localhost:4222 NATS_SUBJECT=todos python main.py
 ```
 
 ```bash
@@ -200,10 +232,10 @@ curl -X PUT localhost:3000/todos/1
 curl localhost:3000/todos
 ```
 
-Stop the database afterwards:
+Stop the database and NATS afterwards:
 
 ```bash
-docker stop todo-db
+docker stop todo-db todo-nats
 ```
 
 ## Inspect the database

@@ -1,4 +1,8 @@
 import json
+import asyncio
+import threading
+
+import nats
 import logging
 import os
 import re
@@ -26,6 +30,8 @@ def require_env(name):
 PORT = int(require_env("PORT"))
 MAX_LENGTH = int(require_env("TODO_MAX_LENGTH"))
 REDIRECT_URL = require_env("REDIRECT_URL")
+NATS_URL = require_env("NATS_URL")
+NATS_SUBJECT = require_env("NATS_SUBJECT")
 
 # psycopg reads these automatically; check them here so a missing one fails fast
 for name in ("PGHOST", "PGUSER", "PGDATABASE", "PGPASSWORD"):
@@ -94,6 +100,55 @@ def database_ready():
         return True
     except psycopg.Error:
         return False
+
+class NatsPublisher:
+    # The HTTP server is not asyncio-based, but the NATS client is.
+    # The client therefore runs in its own thread with its own event loop,
+    # and the request handlers hand messages over to that thread.
+    def __init__(self, url):
+        self.url = url
+        self.nc = None
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        asyncio.run_coroutine_threadsafe(self.connect(), self.loop)
+
+    async def connect(self):
+        async def disconnected():
+            log.warning("event=nats_disconnected")
+
+        async def reconnected():
+            log.info("event=nats_reconnected")
+
+        async def error(e):
+            log.warning("event=nats_error error=%s", json.dumps(str(e)))
+
+        while True:
+            try:
+                self.nc = await nats.connect(
+                    self.url,
+                    max_reconnect_attempts=-1,
+                    disconnected_cb=disconnected,
+                    reconnected_cb=reconnected,
+                    error_cb=error,
+                )
+                log.info("event=nats_connected url=%s", self.url)
+                return
+            except Exception as e:
+                log.warning("event=nats_connect_failed error=%s", json.dumps(str(e)))
+                await asyncio.sleep(5)
+
+    def publish(self, subject, message):
+        nc = self.nc
+        if nc is None or not nc.is_connected:
+            log.warning("event=nats_publish_skipped reason=not_connected todo_event=%s", message["event"])
+            return
+        payload = json.dumps(message).encode("utf-8")
+        future = asyncio.run_coroutine_threadsafe(nc.publish(subject, payload), self.loop)
+        try:
+            future.result(timeout=2)
+            log.info("event=todo_published subject=%s todo_event=%s", subject, message["event"])
+        except Exception as e:
+            log.warning("event=nats_publish_failed error=%s", json.dumps(str(e)))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -170,6 +225,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         log.info("event=todo_created id=%d todo=%s", todo_id, json.dumps(todo, ensure_ascii=False))
+        nats_publisher.publish(NATS_SUBJECT, {"event": "created", "todo": {"id": todo_id, "content": todo, "done": False}})
         self.send(303, "text/plain; charset=utf-8", b"Created\n", {"Location": REDIRECT_URL})
 
     def do_PUT(self):
@@ -197,9 +253,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         log.info("event=todo_done id=%d todo=%s", todo_id, preview(todo["content"]))
+        nats_publisher.publish(NATS_SUBJECT, {"event": "done", "todo": todo})
         self.send(200, "application/json", json.dumps(todo).encode("utf-8"))
 
 
+nats_publisher = NatsPublisher(NATS_URL)
 server = HTTPServer(("0.0.0.0", PORT), Handler)
 log.info("event=server_started port=%d", PORT)
 server.serve_forever()

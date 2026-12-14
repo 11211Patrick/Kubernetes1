@@ -5,8 +5,11 @@ resources:
   - ../../todo_app/manifests
   - ../../todo_backend/manifests
   - ../../todo_cronjob/manifests
+  - ../../broadcaster/manifests
 images:
   - name: patrick11211/todo-app
     newTag: "4.5"
   - name: patrick11211/todo-backend
-    newTag: "4.5"
+    newTag: "4.6"
+  - name: patrick11211/broadcaster
+    newTag: "4.6"

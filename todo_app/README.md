@@ -122,7 +122,8 @@ Usage was measured in GKE with `kubectl top pods -n project --containers`, once 
 | `manifests` | The todo app: ConfigMap, PVC, Deployment, Service, Gateway `project-gateway` (class `eg`) and HTTPRoute `todo-app-route` |
 | `../todo_backend/manifests` | The backend, Postgres and the HTTPRoute `todo-backend-route` |
 | `../todo_cronjob/manifests` | The wiki todo CronJob |
-| `../overlays/k3d` | The base, with the Docker Hub images `patrick11211/todo-app:4.5` and `patrick11211/todo-backend:4.5` |
+| `../broadcaster/manifests` | The broadcaster, which forwards the todo events from NATS to a chat service (k3d only) |
+| `../overlays/k3d` | The base and the broadcaster, with the Docker Hub images `patrick11211/todo-app:4.5`, `patrick11211/todo-backend:4.6` and `patrick11211/broadcaster:4.6` |
 | `../overlays/gke` | The base, plus the GKE HealthCheckPolicies and the database backup CronJob, with the Gateway patched to `gke-l7-global-external-managed` |
 
 Each base directory has its own `kustomization.yaml`, because an overlay may read files only in or below its own directory, but it may reference other directories that contain a `kustomization.yaml`. The base cannot be the root of the repository, because Kustomize rejects an overlay that references a parent of its own directory.
@@ -147,14 +148,20 @@ kubectl apply -f ../k3d/gatewayclass.yaml
 
 Every Gateway gets its own load balancer Service, and in k3d each port of the load balancer can be used by only one of them. The project Gateway uses port 80, so no other Gateway on port 80 (for example `exercises-gateway`) can run at the same time.
 
-From the root of the repository:
+From the root of the repository, create the namespace and the Secrets, install NATS with Helm, and deploy the project:
 
 ```bash
 kubectl apply -f namespaces/project.yaml
 kubectl create secret generic postgres-secret -n project --from-literal=POSTGRES_PASSWORD=<your-password>
+kubectl create secret generic broadcaster-secret -n project --from-literal=GENERIC_URL=<url-of-the-chat-service>
+helm repo add nats https://nats-io.github.io/k8s/helm/charts/
+helm repo update
+helm install nats nats/nats -n project
 kubectl apply -k overlays/k3d
 kubectl get po -n project --watch
 ```
+
+NATS is not part of the Kustomize configuration; it is installed separately with its Helm chart, in the same namespace. The release name `nats` gives the Service `nats`, which the backend and the broadcaster use. See `../broadcaster/README.md` for the broadcaster.
 
 Then open `http://localhost:8081/`.
 
@@ -162,6 +169,7 @@ To remove the project from the cluster:
 
 ```bash
 kubectl delete -k overlays/k3d
+helm uninstall nats -n project
 ```
 
 ## Deploy to GKE
