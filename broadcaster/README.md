@@ -82,10 +82,9 @@ Events: `subscribed`, `message_forwarded`, `forward_failed`, `message_invalid`, 
 
 ## Deploy to k3d
 
-NATS, the Secret and the rest of the project are deployed as described in `../todo_app/README.md`. The broadcaster is part of `overlays/k3d`:
+NATS, the Secret and the rest of the project are set up as described in `../todo_app/README.md`. The broadcaster is part of `overlays/k3d`, so Argo CD deploys it together with the rest of the project. Check the rollout with:
 
 ```bash
-kubectl apply -k overlays/k3d
 kubectl rollout status deployment broadcaster-dep -n project
 ```
 
@@ -113,11 +112,12 @@ kubectl logs -n project -l app=broadcaster | grep -c message_forwarded
 
 Creating a todo in the todo app and marking it as done sends two messages: one for `created` and one for `done`.
 
-## Build and push the image
+## Build the image
+
+The image deployed to k3d is built by the release workflow `.github/workflows/project.yaml`; see the GitOps section in `../todo_app/README.md`. To build it locally for testing:
 
 ```bash
-docker build -t patrick11211/broadcaster:4.6 .
-docker push patrick11211/broadcaster:4.6
+docker build -t patrick11211/broadcaster:local .
 ```
 
 ## Run locally

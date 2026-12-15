@@ -206,11 +206,12 @@ The requests and limits of the backend, Postgres and the backup containers are l
 
 In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`../overlays/gke/todo-backend-healthcheckpolicy.yaml`) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve.
 
-## Build and push the image
+## Build the image
+
+The image deployed to k3d is built by the release workflow `.github/workflows/project.yaml`; see the GitOps section in `../todo_app/README.md`. To build it locally for testing:
 
 ```bash
-docker build -t patrick11211/todo-backend:4.6 .
-docker push patrick11211/todo-backend:4.6
+docker build -t patrick11211/todo-backend:local .
 ```
 
 ## Run locally
