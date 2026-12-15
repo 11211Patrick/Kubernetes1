@@ -64,6 +64,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"env variable: MESSAGE={message}\n"
                 f"{last_line()}.\n"
                 f"Ping / Pongs: {ping_count()}\n"
+                f"Deployed with GitOps\n"
             ).encode("utf-8")
             self.send_response(200)
         else:
