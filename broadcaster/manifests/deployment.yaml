@@ -21,6 +21,7 @@ spec:
                 name: broadcaster-config
             - secretRef:
                 name: broadcaster-secret
+                optional: true
           resources:
             requests:
               cpu: 10m

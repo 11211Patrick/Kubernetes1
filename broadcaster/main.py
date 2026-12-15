@@ -26,7 +26,11 @@ def require_env(name):
 NATS_URL = require_env("NATS_URL")
 NATS_SUBJECT = require_env("NATS_SUBJECT")
 NATS_QUEUE = require_env("NATS_QUEUE")
-GENERIC_URL = require_env("GENERIC_URL")
+# log: only write the messages to the log; forward: send them to GENERIC_URL
+BROADCASTER_MODE = require_env("BROADCASTER_MODE")
+if BROADCASTER_MODE not in ("log", "forward"):
+    sys.exit(f"BROADCASTER_MODE must be 'log' or 'forward', not {BROADCASTER_MODE!r}")
+GENERIC_URL = require_env("GENERIC_URL") if BROADCASTER_MODE == "forward" else None
 
 # The pod name, so that the logs show which replica forwarded a message
 POD = socket.gethostname()
@@ -63,6 +67,11 @@ async def handle(msg):
         log.warning("event=message_ignored pod=%s todo_event=%s", POD, json.dumps(event.get("event")))
         return
 
+    if BROADCASTER_MODE == "log":
+        log.info("event=message_logged pod=%s todo_event=%s todo_id=%s message=%s",
+                 POD, event["event"], todo_id, json.dumps(text))
+        return
+
     try:
         # urllib blocks, so it runs in a worker thread and does not stop the event loop
         status = await asyncio.to_thread(send_to_generic, text)
@@ -71,7 +80,6 @@ async def handle(msg):
     except Exception as e:
         log.warning("event=forward_failed pod=%s todo_event=%s todo_id=%s error=%s",
                     POD, event["event"], todo_id, json.dumps(str(e)))
-
 
 async def main():
     async def disconnected():
@@ -99,7 +107,8 @@ async def main():
 
     # All replicas join the same queue group, so NATS delivers each message to only one of them
     await nc.subscribe(NATS_SUBJECT, queue=NATS_QUEUE, cb=handle)
-    log.info("event=subscribed pod=%s subject=%s queue=%s", POD, NATS_SUBJECT, NATS_QUEUE)
+    log.info("event=subscribed pod=%s subject=%s queue=%s mode=%s",
+             POD, NATS_SUBJECT, NATS_QUEUE, BROADCASTER_MODE)
 
     # Keep running; the subscription handles the messages
     await asyncio.Event().wait()

@@ -5,9 +5,9 @@ resources:
   - ../../todo_app/manifests
   - ../../todo_backend/manifests
   - ../../todo_cronjob/manifests
+  - ../../todo_backup/manifests
   - todo-app-healthcheckpolicy.yaml
   - todo-backend-healthcheckpolicy.yaml
-  - backup-cronjob.yaml
 patches:
   - target:
       kind: Gateway

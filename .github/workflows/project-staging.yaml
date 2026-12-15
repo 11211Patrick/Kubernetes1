@@ -1,4 +1,4 @@
-name: Release the project with GitOps
+name: Release the project to staging
 
 on:
   push:
@@ -11,13 +11,13 @@ on:
       - "!**/manifests/**"
       - "!**/README.md"
       - "!**/*.png"
-      - ".github/workflows/project.yaml"
+      - ".github/workflows/project-staging.yaml"
 
 permissions:
   contents: write
 
 concurrency:
-  group: project-release
+  group: project-staging
 
 jobs:
   build-publish:
@@ -47,17 +47,17 @@ jobs:
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v3
 
-      - name: Use the new images
-        working-directory: overlays/k3d
+      - name: Use the new images in staging
+        working-directory: overlays/staging
         run: |-
           kustomize edit set image patrick11211/todo-app=patrick11211/todo-app:$GITHUB_SHA
           kustomize edit set image patrick11211/todo-backend=patrick11211/todo-backend:$GITHUB_SHA
           kustomize edit set image patrick11211/broadcaster=patrick11211/broadcaster:$GITHUB_SHA
 
-      # Pull before pushing, because the Log output workflow may have pushed to main in the meantime
+      # Pull before pushing, because another workflow may have pushed to main in the meantime
       - name: Commit kustomization.yaml to GitHub
         uses: EndBug/add-and-commit@v10
         with:
-          add: "overlays/k3d/kustomization.yaml"
-          message: New version of the project released ${{ github.sha }}
+          add: "overlays/staging/kustomization.yaml"
+          message: New version of the project released to staging ${{ github.sha }}
           pull: "--rebase --autostash"
