@@ -39,3 +39,4 @@
 - [4.4.](https://github.com/11211Patrick/Kubernetes1/tree/4.4/ping_pong)
 - [4.5.](https://github.com/11211Patrick/Kubernetes1/tree/4.5/todo_app)
 - [4.6.](https://github.com/11211Patrick/Kubernetes1/tree/4.6/broadcaster)
+- [4.7.](https://github.com/11211Patrick/Kubernetes1/tree/4.7/log_output)
