@@ -9,7 +9,7 @@ resources:
 images:
 - name: patrick11211/generate-string
   newName: patrick11211/generate-string
-  newTag: 1cb1b4283626010c9fb77c7c8d9fad80851b5db7
+  newTag: 7c54a10ed13cc938d037a581e78df2f6c2db5ffd
 - name: patrick11211/read-string
   newName: patrick11211/read-string
-  newTag: 1cb1b4283626010c9fb77c7c8d9fad80851b5db7
+  newTag: 7c54a10ed13cc938d037a581e78df2f6c2db5ffd
