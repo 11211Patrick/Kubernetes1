@@ -47,8 +47,10 @@ jobs:
           kustomize edit set image patrick11211/generate-string=patrick11211/generate-string:$GITHUB_SHA
           kustomize edit set image patrick11211/read-string=patrick11211/read-string:$GITHUB_SHA
 
+      # Pull before pushing, because the project workflow may have pushed to main in the meantime
       - name: Commit kustomization.yaml to GitHub
         uses: EndBug/add-and-commit@v10
         with:
           add: "log_output/kustomization.yaml"
           message: New version of Log output released ${{ github.sha }}
+          pull: "--rebase --autostash"

@@ -1,0 +1,63 @@
+name: Release the project with GitOps
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "todo_app/**"
+      - "todo_backend/**"
+      - "broadcaster/**"
+      - "!**/manifests/**"
+      - "!**/README.md"
+      - "!**/*.png"
+      - ".github/workflows/project.yaml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: project-release
+
+jobs:
+  build-publish:
+    name: Build, Push, Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Tag the images with the commit SHA, so that every version has a unique tag
+      - name: Build and publish the images
+        run: |-
+          docker build --tag "patrick11211/todo-app:$GITHUB_SHA" todo_app
+          docker push "patrick11211/todo-app:$GITHUB_SHA"
+          docker build --tag "patrick11211/todo-backend:$GITHUB_SHA" todo_backend
+          docker push "patrick11211/todo-backend:$GITHUB_SHA"
+          docker build --tag "patrick11211/broadcaster:$GITHUB_SHA" broadcaster
+          docker push "patrick11211/broadcaster:$GITHUB_SHA"
+
+      - name: Set up Kustomize
+        uses: imranismail/setup-kustomize@v3
+
+      - name: Use the new images
+        working-directory: overlays/k3d
+        run: |-
+          kustomize edit set image patrick11211/todo-app=patrick11211/todo-app:$GITHUB_SHA
+          kustomize edit set image patrick11211/todo-backend=patrick11211/todo-backend:$GITHUB_SHA
+          kustomize edit set image patrick11211/broadcaster=patrick11211/broadcaster:$GITHUB_SHA
+
+      # Pull before pushing, because the Log output workflow may have pushed to main in the meantime
+      - name: Commit kustomization.yaml to GitHub
+        uses: EndBug/add-and-commit@v10
+        with:
+          add: "overlays/k3d/kustomization.yaml"
+          message: New version of the project released ${{ github.sha }}
+          pull: "--rebase --autostash"
