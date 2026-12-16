@@ -51,7 +51,7 @@ PAGE = """<!DOCTYPE html>
 </head>
 <body>
   <h1>Todo app</h1>
-  <p>Deployed with GitOps</p>
+  <p>Deployed with GitOps to staging and production</p>
   <img class="image" src="/image" alt="Random image">
 
   <form class="form" action="{post_url}" method="POST">
