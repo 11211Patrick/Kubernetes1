@@ -17,10 +17,10 @@ patches:
 images:
 - name: patrick11211/broadcaster
   newName: patrick11211/broadcaster
-  newTag: 155cf61044404dffd74b8f7d0035f79f666f02a4
+  newTag: 96544de0503fcd722782331f00eef0a824480d01
 - name: patrick11211/todo-app
   newName: patrick11211/todo-app
-  newTag: 155cf61044404dffd74b8f7d0035f79f666f02a4
+  newTag: 96544de0503fcd722782331f00eef0a824480d01
 - name: patrick11211/todo-backend
   newName: patrick11211/todo-backend
-  newTag: 155cf61044404dffd74b8f7d0035f79f666f02a4
+  newTag: 96544de0503fcd722782331f00eef0a824480d01
