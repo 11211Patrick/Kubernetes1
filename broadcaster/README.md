@@ -1,13 +1,18 @@
 # Broadcaster
 
-The broadcaster forwards the events of the todos from NATS to an external chat service. When a todo is created or marked as done, the todo backend publishes an event to NATS, and the broadcaster sends a message about it to the URL `GENERIC_URL`.
+The broadcaster handles the events of the todos from NATS. When a todo is created or marked as done, the todo backend publishes an event to NATS, and the broadcaster turns it into a message. Depending on `BROADCASTER_MODE`, it either sends the message to the external chat service at `GENERIC_URL`, or only writes it to the log.
 
-It runs in the namespace `project` of the local k3d cluster, with 6 replicas.
+It runs with 6 replicas in both environments of the local k3d cluster:
+
+| Environment | Namespace | `BROADCASTER_MODE` | What happens to a message |
+|---|---|---|---|
+| Staging | `staging` | `log` | Written to the log as `message_logged`; nothing is sent to any external service |
+| Production | `production` | `forward` | Sent to `GENERIC_URL` and logged as `message_forwarded` |
 
 ## How it works
 
 ```text
-todo backend → NATS subject "todos" → queue group "broadcaster" picks one of the 6 replicas → event formatted as a message → POST to GENERIC_URL
+todo backend → NATS subject "todos" → queue group "broadcaster" picks one of the 6 replicas → event formatted as a message → BROADCASTER_MODE=forward: POST to GENERIC_URL, BROADCASTER_MODE=log: write to the log
 ```
 
 The backend publishes events like these (see `../todo_backend/README.md`):
@@ -17,26 +22,36 @@ The backend publishes events like these (see `../todo_backend/README.md`):
 {"event": "done", "todo": {"id": 3, "content": "Buy milk", "done": true}}
 ```
 
-The broadcaster turns each event into a sentence and sends it with the "Generic" format:
+The broadcaster turns each event into a sentence:
 
 | Event | Message |
 |---|---|
 | `created` | `A todo was created: <content>` |
 | `done` | `A todo was marked as done: <content>` |
 
+In the mode `forward`, the message is sent in the "Generic" format:
+
 ```json
 {"user": "bot", "message": "A todo was created: Buy milk"}
 ```
 
-Messages that are not valid JSON, or have an unknown event, are logged and skipped.
+In the mode `log`, the same message is written to the log instead, and no HTTP request is made:
+
+```
+level=INFO event=message_logged pod=broadcaster-dep-85dbb4c6b5-blk5f todo_event=created todo_id=1 message="A todo was created: Buy milk"
+```
+
+Messages that are not valid JSON, or have an unknown event, are logged and skipped in both modes.
 
 The whole program uses `asyncio`, like the NATS client `nats-py`. The HTTP request to the external service uses `urllib`, which blocks, so it runs in a worker thread with `asyncio.to_thread`, and the event loop keeps serving the NATS connection in the meantime.
 
 ## Scaling without duplicates
 
-With a normal subscription, every subscriber receives every message. With 6 replicas, each event would then be forwarded 6 times.
+With a normal subscription, every subscriber receives every message. With 6 replicas, each event would then be handled 6 times.
 
-All replicas therefore subscribe to the subject `NATS_SUBJECT` (`todos`) as members of the same queue group `NATS_QUEUE` (`broadcaster`). NATS delivers each message to only one member of a queue group, chosen at random, so each event is forwarded once, no matter how many replicas are running.
+All replicas therefore subscribe to the subject `NATS_SUBJECT` (`todos`) as members of the same queue group `NATS_QUEUE` (`broadcaster`). NATS delivers each message to only one member of a queue group, chosen at random, so each event is handled once, no matter how many replicas are running.
+
+Each environment has its own NATS, so the events of staging and production never mix.
 
 ## Delivery guarantees
 
@@ -56,65 +71,80 @@ The ConfigMap `broadcaster-config` (`manifests/configmap.yaml`) and the Secret `
 | `NATS_URL` | ConfigMap | `nats://nats:4222`, the Service created by the NATS Helm chart |
 | `NATS_SUBJECT` | ConfigMap | `todos`, the same subject that the backend publishes to |
 | `NATS_QUEUE` | ConfigMap | `broadcaster`, the queue group shared by all replicas |
-| `GENERIC_URL` | Secret | the URL of the external service |
+| `BROADCASTER_MODE` | ConfigMap | `log` or `forward`. The base sets `log`; the production overlay patches it to `forward` |
+| `GENERIC_URL` | Secret | the URL of the external service; required only in the mode `forward` |
 
-All variables are required. The program stops at startup if one is missing.
+The program stops at startup if a required variable is missing, or if `BROADCASTER_MODE` is neither `log` nor `forward`.
 
-`GENERIC_URL` is kept in a Secret, which is not included in the repository, because anyone who knows a webhook URL can post messages to it. It was tested with a URL from [webhook.site](https://webhook.site), which lists every request it receives.
+The default mode is `log`, so that an environment sends messages to an external service only when it explicitly asks for it. Only production does, with a patch in `../overlays/production/kustomization.yaml`.
+
+`GENERIC_URL` is kept in a Secret, which is not included in the repository, because anyone who knows a webhook URL can post messages to it. It was tested with a URL from [webhook.site](https://webhook.site), which lists every request it receives. The Secret exists only in production:
 
 ```bash
-kubectl create secret generic broadcaster-secret -n project --from-literal=GENERIC_URL=<url-of-the-chat-service>
+kubectl create secret generic broadcaster-secret -n production --from-literal=GENERIC_URL=<url-of-the-chat-service>
 ```
+
+The deployment refers to the Secret with `optional: true`, because staging has no such Secret. A production pod without the Secret does not start silently in the wrong mode: the mode is `forward`, so the missing `GENERIC_URL` stops the program at startup, and the pod goes into `CrashLoopBackOff`.
 
 ## Kubernetes resources
 
-- Deployment `broadcaster-dep` (`manifests/deployment.yaml`): 6 replicas of `patrick11211/broadcaster`. The tag of the image is set in `../overlays/k3d`. Requests 10m CPU and 32Mi memory, limits 100m CPU and 64Mi memory.
+- Deployment `broadcaster-dep` (`manifests/deployment.yaml`): 6 replicas of `patrick11211/broadcaster`. The tag of the image is set in the overlay by the release workflows. Requests 10m CPU and 32Mi memory, limits 100m CPU and 64Mi memory.
 - No Service, because the broadcaster does not receive any requests; it only connects out to NATS and the external service.
 - No probes, because it has no HTTP endpoint. It reconnects to NATS by itself: it retries every 5 seconds until the first connection succeeds, and then reconnects automatically without a limit on the number of attempts.
 
-`manifests/kustomization.yaml` makes the directory usable as a base. It is included only in `../overlays/k3d`: NATS is not installed in GKE, and the GKE workflow does not build the broadcaster image.
+`manifests/kustomization.yaml` makes the directory usable as a base. It is included in `../overlays/staging` and `../overlays/production`, but not in `../overlays/gke`: NATS is not installed in GKE, and the GKE workflow does not build the broadcaster image.
 
 ## Logging
 
-The broadcaster writes logs to stdout in logfmt. Every line contains the name of the pod, so the logs show which replica handled a message.
+The broadcaster writes logs to stdout in logfmt. Every line contains the name of the pod, so the logs show which replica handled a message. The line `subscribed` also shows the mode.
 
-Events: `subscribed`, `message_forwarded`, `forward_failed`, `message_invalid`, `message_ignored`, `nats_connect_failed`, `nats_disconnected`, `nats_reconnected` and `nats_error`.
+Events: `subscribed`, `message_logged`, `message_forwarded`, `forward_failed`, `message_invalid`, `message_ignored`, `nats_connect_failed`, `nats_disconnected`, `nats_reconnected` and `nats_error`.
 
 ## Deploy to k3d
 
-NATS, the Secret and the rest of the project are set up as described in `../todo_app/README.md`. The broadcaster is part of `overlays/k3d`, so Argo CD deploys it together with the rest of the project. Check the rollout with:
+NATS, the Secrets and the rest of the project are set up as described in `../todo_app/README.md`. The broadcaster is part of both overlays, so Argo CD deploys it together with the rest of each environment. Check the rollout and the mode:
 
 ```bash
-kubectl rollout status deployment broadcaster-dep -n project
+kubectl rollout status deployment broadcaster-dep -n staging
+kubectl logs deployment/broadcaster-dep -n staging | grep subscribed
+kubectl logs deployment/broadcaster-dep -n production | grep subscribed
 ```
+
+The last two lines should show `mode=log` and `mode=forward`.
 
 ## Testing with 6 replicas
 
 Check that all 6 replicas are running and subscribed to the queue group:
 
 ```bash
-kubectl get pods -n project -l app=broadcaster
-kubectl logs -n project -l app=broadcaster --prefix | grep subscribed
+kubectl get pods -n production -l app=broadcaster
+kubectl logs -n production -l app=broadcaster --prefix | grep subscribed
 ```
 
 Publish 10 events directly to NATS with the `nats-box` pod of the NATS Helm chart:
 
 ```bash
-kubectl exec -n project deployment/nats-box -- nats pub todos '{"event": "created", "todo": {"id": 0, "content": "test {{Count}}", "done": false}}' --count 10 -s nats://nats:4222
+kubectl exec -n production deployment/nats-box -- nats pub todos '{"event": "created", "todo": {"id": 0, "content": "test {{Count}}", "done": false}}' --count 10 -s nats://nats:4222
 ```
 
 The external service received exactly 10 requests, from `test 1` to `test 10`, each once. The logs show 10 forwarded messages, spread over different replicas:
 
 ```bash
-kubectl logs -n project -l app=broadcaster --prefix | grep message_forwarded
-kubectl logs -n project -l app=broadcaster | grep -c message_forwarded
+kubectl logs -n production -l app=broadcaster --prefix | grep message_forwarded
+kubectl logs -n production -l app=broadcaster | grep -c message_forwarded
 ```
 
 Creating a todo in the todo app and marking it as done sends two messages: one for `created` and one for `done`.
 
+In staging, the same events appear only in the log, and the external service receives nothing:
+
+```bash
+kubectl logs -n staging -l app=broadcaster --prefix | grep message_logged
+```
+
 ## Build the image
 
-The image deployed to k3d is built by the release workflow `.github/workflows/project.yaml`; see the GitOps section in `../todo_app/README.md`. To build it locally for testing:
+The images deployed to k3d are built by the release workflows `.github/workflows/project-staging.yaml` and `.github/workflows/project-production.yaml`; see the GitOps section in `../todo_app/README.md`. To build the image locally for testing:
 
 ```bash
 docker build -t patrick11211/broadcaster:local .
@@ -122,15 +152,20 @@ docker build -t patrick11211/broadcaster:local .
 
 ## Run locally
 
-Start Postgres, NATS and the todo backend as described in `../todo_backend/README.md`, then:
+Start Postgres, NATS and the todo backend as described in `../todo_backend/README.md`, then run the broadcaster in one of the two modes:
 
 ```bash
 pip install -r requirements.txt
 NATS_URL=nats://localhost:4222 NATS_SUBJECT=todos NATS_QUEUE=broadcaster \
-  GENERIC_URL=<url-of-the-chat-service> python main.py
+  BROADCASTER_MODE=forward GENERIC_URL=<url-of-the-chat-service> python main.py
 ```
 
-Creating a todo in the backend then sends a message to `GENERIC_URL`:
+```bash
+NATS_URL=nats://localhost:4222 NATS_SUBJECT=todos NATS_QUEUE=broadcaster \
+  BROADCASTER_MODE=log python main.py
+```
+
+Creating a todo in the backend then sends a message to `GENERIC_URL`, or writes it to the log:
 
 ```bash
 curl -X POST --data-urlencode "todo=Buy milk" localhost:3000/todos

@@ -2,7 +2,7 @@
 
 The backend of the project. It stores the todos in a Postgres database, serves them as JSON and marks them as done. When a todo is created or marked as done, it publishes an event to NATS, which the broadcaster forwards to a chat service.
 
-The backend and the database run in the namespace `project`. The project is deployed with Kustomize, to a local k3d cluster (`overlays/k3d`) or to Google Kubernetes Engine (`overlays/gke`); see `../todo_app/README.md`.
+The backend and the database run in the namespaces `staging` and `production` of a local k3d cluster (`overlays/staging`, `overlays/production`), or in Google Kubernetes Engine (`overlays/gke`); see `../todo_app/README.md`. Each environment has its own database.
 
 ## Endpoints
 
@@ -50,13 +50,13 @@ The NATS client (`nats-py`) is based on `asyncio`, but the HTTP server of the ba
 
 Events are delivered at most once. If NATS is not connected, or publishing fails, the backend logs `nats_publish_skipped` or `nats_publish_failed`, and the request still succeeds: the todo is saved, but the event is lost. Missing a notification is acceptable, and the request never fails because of NATS.
 
-To watch the events, subscribe with the `nats-box` pod that the NATS Helm chart installs:
+To watch the events, subscribe with the `nats-box` pod that the NATS Helm chart installs (use `-n production` for production):
 
 ```bash
-kubectl exec -n project -it deployment/nats-box -- nats sub todos -s nats://nats:4222
+kubectl exec -n staging -it deployment/nats-box -- nats sub todos -s nats://nats:4222
 ```
 
-NATS is installed with Helm in k3d (see `../todo_app/README.md`). It is not installed in GKE, so there the backend only logs connection failures, and no events are sent.
+NATS is installed with Helm in both namespaces in k3d (see `../todo_app/README.md`). It is not installed in GKE, so there the backend only logs connection failures, and no events are sent.
 
 ## Probes
 
@@ -125,9 +125,9 @@ An existing table gets the column, and the existing todos get `done = false`. Wh
 
 The format of `GET /todos` changed in the same version, from a list of strings to a list of objects. The todo app of version 4.5 expects the new format, so the backend and the todo app should be updated together. While only one of them has been updated, the page shows "Could not load todos.".
 
-## Backups (GKE only)
+## Backups (production and GKE)
 
-The CronJob `todo-backup-cronjob` (`../overlays/gke/backup-cronjob.yaml`) is part of the GKE overlay only, and is deployed only for the branch `main`. It backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
+The CronJob `todo-backup-cronjob` (`../todo_backup/manifests/backup-cronjob.yaml`) is part of the overlays `production` and `gke`. It is not part of `staging`, so the staging database is not backed up. In GKE it is deployed only for the branch `main`. It backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
 
 Each run is a pod with two steps that share an `emptyDir` volume:
 
@@ -140,7 +140,7 @@ The time is part of the file name, so every run creates a new object. Overwritin
 
 The upload uses the Google Cloud service account `todo-backup-sa`. It has the roles `roles/storage.objectCreator` and `roles/storage.objectViewer` on the backup bucket only, not on the whole project.
 
-Its JSON key is stored in the Kubernetes Secret `storage-sa-key` and mounted as the file `/var/secrets/google/key.json`. The key is never stored in the repository; `key.json` is listed in `.gitignore`.
+Its JSON key is stored in the Kubernetes Secret `storage-sa-key` in the namespace of the environment (`production` in k3d, `project` in GKE), and mounted as the file `/var/secrets/google/key.json`. The key is never stored in the repository; `key.json` is listed in `.gitignore`.
 
 One-time setup (replace the project ID and the bucket name as needed):
 
@@ -159,25 +159,38 @@ kubectl create secret generic storage-sa-key -n project --from-file=key.json=/tm
 rm /tmp/key.json
 ```
 
+For k3d, create another key for the same service account and store it in the namespace `production`:
+
+```bash
+gcloud iam service-accounts keys create /tmp/key.json --iam-account=$SA
+kubectl create secret generic storage-sa-key -n production --from-file=key.json=/tmp/key.json
+rm /tmp/key.json
+```
+
+Every key stays valid until it is deleted. List the keys with `gcloud iam service-accounts keys list --iam-account=$SA`, and delete the ones that are no longer used.
+
 A newly created service account can take a minute to become visible to Cloud Storage. If a binding fails with "does not exist", wait and run it again.
 
 A safer alternative is Workload Identity, which lets the pod authenticate without a stored key.
 
 ### Run a backup manually
 
+The commands are for production in k3d; in GKE, use `-n project`. The Job is not in the repository, so Argo CD does not manage it; delete it afterwards.
+
 ```bash
-kubectl create job todo-backup-manual --from=cronjob/todo-backup-cronjob -n project
-kubectl logs job/todo-backup-manual -n project -c dump
-kubectl logs job/todo-backup-manual -n project -c upload
+kubectl create job todo-backup-manual --from=cronjob/todo-backup-cronjob -n production
+kubectl logs job/todo-backup-manual -n production -c dump
+kubectl logs job/todo-backup-manual -n production -c upload
 gcloud storage ls gs://patrick11211-todo-backups
+kubectl delete job todo-backup-manual -n production
 ```
 
 ### Restore a backup
 
 ```bash
 gcloud storage cp gs://patrick11211-todo-backups/<backup-file> backup.sql
-kubectl cp backup.sql project/postgres-stset-0:/tmp/backup.sql
-kubectl exec -it postgres-stset-0 -n project -- psql -U postgres -d postgres -f /tmp/backup.sql
+kubectl cp backup.sql production/postgres-stset-0:/tmp/backup.sql
+kubectl exec -it postgres-stset-0 -n production -- psql -U postgres -d postgres -f /tmp/backup.sql
 ```
 
 The backup contains `CREATE TABLE` statements, so it should be restored into an empty database. It starts with the psql meta-command `\restrict`, so it must be restored with psql 16.10 or later.
@@ -193,7 +206,7 @@ The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to th
 - `NATS_URL`: address of NATS (`nats://nats:4222`, the Service created by the NATS Helm chart)
 - `NATS_SUBJECT`: the subject of the events (`todos`)
 
-`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository. In k3d it is created by hand; in GKE the deployment workflow creates it in every environment.
+`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository. In k3d it is created by hand in both namespaces; in GKE the deployment workflow creates it in every environment.
 Postgres reads the same value as `POSTGRES_PASSWORD`.
 
 ## Resources
@@ -208,7 +221,7 @@ In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`../overlays/gke/todo-
 
 ## Build the image
 
-The image deployed to k3d is built by the release workflow `.github/workflows/project.yaml`; see the GitOps section in `../todo_app/README.md`. To build it locally for testing:
+The images deployed to k3d are built by the release workflows `.github/workflows/project-staging.yaml` and `.github/workflows/project-production.yaml`; see the GitOps section in `../todo_app/README.md`. To build it locally for testing:
 
 ```bash
 docker build -t patrick11211/todo-backend:local .
@@ -242,7 +255,7 @@ docker stop todo-db todo-nats
 ## Inspect the database
 
 ```bash
-kubectl run -it --rm --restart=Never --image postgres:16 psql-for-debugging -n project -- sh
+kubectl run -it --rm --restart=Never --image postgres:16 psql-for-debugging -n staging -- sh
 ```
 
 Inside the pod:
