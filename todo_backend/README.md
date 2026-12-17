@@ -2,7 +2,7 @@
 
 The backend of the project. It stores the todos in a Postgres database, serves them as JSON and marks them as done. When a todo is created or marked as done, it publishes an event to NATS, which the broadcaster forwards to a chat service.
 
-The backend and the database run in the namespaces `staging` and `production` of a local k3d cluster (`overlays/staging`, `overlays/production`), or in Google Kubernetes Engine (`overlays/gke`); see `../todo_app/README.md`. Each environment has its own database.
+The backend and the database run in the namespaces `staging` and `production` of a local k3d cluster; see `../todo_app/README.md`. Each environment has its own database. The Kubernetes manifests are in the repository [Kubernetes1-config](https://github.com/11211Patrick/Kubernetes1-config), in the directory `base/todo-backend`.
 
 ## Endpoints
 
@@ -56,11 +56,11 @@ To watch the events, subscribe with the `nats-box` pod that the NATS Helm chart 
 kubectl exec -n staging -it deployment/nats-box -- nats sub todos -s nats://nats:4222
 ```
 
-NATS is installed with Helm in both namespaces in k3d (see `../todo_app/README.md`). It is not installed in GKE, so there the backend only logs connection failures, and no events are sent.
+NATS is installed with Helm in both namespaces in k3d (see the README of Kubernetes1-config). It was not installed in GKE, so there the backend only logged connection failures, and no events were sent.
 
 ## Probes
 
-The deployment (`manifests/deployment.yaml`) has two probes on port 3000:
+The deployment (`base/todo-backend/deployment.yaml` in Kubernetes1-config) has two probes on port 3000:
 
 - **Readiness**, `/ready`, every 5 seconds: while the database is not available, the pod is not ready and the Service sends no traffic to it. The container is not restarted, because restarting the backend cannot fix the database.
 - **Liveness**, `/healthz`, every 5 seconds, 3 failures: restarts the container only if the process itself stops responding. It does not check the database, so a database outage does not cause restarts.
@@ -107,7 +107,7 @@ The logs when a new todo is created (`todo_received` followed by `todo_created`)
 
 ## Database
 
-Postgres runs as a StatefulSet (`manifests/postgres-statefulset.yaml`) with a headless Service `postgres-svc` (`manifests/postgres-service.yaml`).
+Postgres runs as a StatefulSet (`base/todo-backend/postgres-statefulset.yaml` in Kubernetes1-config) with a headless Service `postgres-svc` (`base/todo-backend/postgres-service.yaml`).
 Its data is stored in a PersistentVolumeClaim created from `volumeClaimTemplates`. No `storageClassName` is set, so the default StorageClass of the cluster is used.
 
 The volume is mounted at `/var/lib/postgresql/data`, but the data directory is set to the subdirectory `/var/lib/postgresql/data/pgdata` with the environment variable `PGDATA`.
@@ -127,7 +127,7 @@ The format of `GET /todos` changed in the same version, from a list of strings t
 
 ## Backups (production and GKE)
 
-The CronJob `todo-backup-cronjob` (`../todo_backup/manifests/backup-cronjob.yaml`) is part of the overlays `production` and `gke`. It is not part of `staging`, so the staging database is not backed up. In GKE it is deployed only for the branch `main`. It backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
+The CronJob `todo-backup-cronjob` (`base/todo-backup/backup-cronjob.yaml` in Kubernetes1-config) is part of the overlays `production` and `gke`. It is not part of `staging`, so the staging database is not backed up. In GKE it was deployed only for the branch `main`. It backs up the database once every 24 hours (at 00:00 UTC) and uploads the backup to the Google Cloud Storage bucket `patrick11211-todo-backups`.
 
 Each run is a pod with two steps that share an `emptyDir` volume:
 
@@ -175,7 +175,7 @@ A safer alternative is Workload Identity, which lets the pod authenticate withou
 
 ### Run a backup manually
 
-The commands are for production in k3d; in GKE, use `-n project`. The Job is not in the repository, so Argo CD does not manage it; delete it afterwards.
+The commands are for production in k3d; in GKE, use `-n project`. The Job is not in the configuration repository, so Argo CD does not manage it; delete it afterwards.
 
 ```bash
 kubectl create job todo-backup-manual --from=cronjob/todo-backup-cronjob -n production
@@ -197,7 +197,7 @@ The backup contains `CREATE TABLE` statements, so it should be restored into an 
 
 ## Configuration
 
-The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to the container with `envFrom`:
+The ConfigMap `todo-backend-config` (`base/todo-backend/configmap.yaml` in Kubernetes1-config) is passed to the container with `envFrom`:
 
 - `PORT`: HTTP port (3000)
 - `TODO_MAX_LENGTH`: maximum length of a todo (140)
@@ -206,7 +206,7 @@ The ConfigMap `todo-backend-config` (`manifests/configmap.yaml`) is passed to th
 - `NATS_URL`: address of NATS (`nats://nats:4222`, the Service created by the NATS Helm chart)
 - `NATS_SUBJECT`: the subject of the events (`todos`)
 
-`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository. In k3d it is created by hand in both namespaces; in GKE the deployment workflow creates it in every environment.
+`PGPASSWORD` is read from the Secret `postgres-secret`, which is not included in the repository. In k3d it is created by hand in both namespaces; in GKE the deployment workflow created it in every environment.
 Postgres reads the same value as `POSTGRES_PASSWORD`.
 
 ## Resources
@@ -215,13 +215,13 @@ The requests and limits of the backend, Postgres and the backup containers are l
 
 ## Gateway API
 
-`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000). The HTTPRoute `todo-backend-route` (`manifests/httproute.yaml`) routes the path prefix `/todos` to it and is attached to the Gateway `project-gateway`. A path prefix matches whole path segments, so `/todos/1` is routed to the backend too, for every HTTP method.
+`todo-backend-svc` is a `ClusterIP` Service on port 2345 (target port 3000). The HTTPRoute `todo-backend-route` (`base/todo-backend/httproute.yaml` in Kubernetes1-config) routes the path prefix `/todos` to it and is attached to the Gateway `project-gateway`. A path prefix matches whole path segments, so `/todos/1` is routed to the backend too, for every HTTP method.
 
-In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`../overlays/gke/todo-backend-healthcheckpolicy.yaml`) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve.
+In GKE, the HealthCheckPolicy `todo-backend-healthcheck` (`overlays/gke/todo-backend-healthcheckpolicy.yaml` in Kubernetes1-config) moves the load balancer health check to `/healthz` on port 3000. Without it, the health check would request `/`, which the backend does not serve.
 
 ## Build the image
 
-The images deployed to k3d are built by the release workflows `.github/workflows/project-staging.yaml` and `.github/workflows/project-production.yaml`; see the GitOps section in `../todo_app/README.md`. To build it locally for testing:
+The images deployed to k3d are built by the release workflows `.github/workflows/project-staging.yaml` and `.github/workflows/project-production.yaml`; see the section Release workflows in `../todo_app/README.md`. To build the image locally for testing:
 
 ```bash
 docker build -t patrick11211/todo-backend:local .

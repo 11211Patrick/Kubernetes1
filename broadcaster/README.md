@@ -2,7 +2,7 @@
 
 The broadcaster handles the events of the todos from NATS. When a todo is created or marked as done, the todo backend publishes an event to NATS, and the broadcaster turns it into a message. Depending on `BROADCASTER_MODE`, it either sends the message to the external chat service at `GENERIC_URL`, or only writes it to the log.
 
-It runs with 6 replicas in both environments of the local k3d cluster:
+Its Kubernetes manifests are in the repository [Kubernetes1-config](https://github.com/11211Patrick/Kubernetes1-config), in the directory `base/broadcaster`. It runs with 6 replicas in both environments of the local k3d cluster:
 
 | Environment | Namespace | `BROADCASTER_MODE` | What happens to a message |
 |---|---|---|---|
@@ -64,7 +64,7 @@ A missing notification is acceptable, but a duplicate is not. Delivering every m
 
 ## Configuration
 
-The ConfigMap `broadcaster-config` (`manifests/configmap.yaml`) and the Secret `broadcaster-secret` are passed to the container with `envFrom`:
+The ConfigMap `broadcaster-config` (`base/broadcaster/configmap.yaml` in Kubernetes1-config) and the Secret `broadcaster-secret` are passed to the container with `envFrom`:
 
 | Variable | Source | Value |
 |---|---|---|
@@ -76,7 +76,7 @@ The ConfigMap `broadcaster-config` (`manifests/configmap.yaml`) and the Secret `
 
 The program stops at startup if a required variable is missing, or if `BROADCASTER_MODE` is neither `log` nor `forward`.
 
-The default mode is `log`, so that an environment sends messages to an external service only when it explicitly asks for it. Only production does, with a patch in `../overlays/production/kustomization.yaml`.
+The default mode is `log`, so that an environment sends messages to an external service only when it explicitly asks for it. Only production does, with a patch in `overlays/production/kustomization.yaml` of Kubernetes1-config.
 
 `GENERIC_URL` is kept in a Secret, which is not included in the repository, because anyone who knows a webhook URL can post messages to it. It was tested with a URL from [webhook.site](https://webhook.site), which lists every request it receives. The Secret exists only in production:
 
@@ -88,11 +88,11 @@ The deployment refers to the Secret with `optional: true`, because staging has n
 
 ## Kubernetes resources
 
-- Deployment `broadcaster-dep` (`manifests/deployment.yaml`): 6 replicas of `patrick11211/broadcaster`. The tag of the image is set in the overlay by the release workflows. Requests 10m CPU and 32Mi memory, limits 100m CPU and 64Mi memory.
+- Deployment `broadcaster-dep` (`base/broadcaster/deployment.yaml` in Kubernetes1-config): 6 replicas of `patrick11211/broadcaster`. The tag of the image is set in the overlays of Kubernetes1-config by the release workflows. Requests 10m CPU and 32Mi memory, limits 100m CPU and 64Mi memory.
 - No Service, because the broadcaster does not receive any requests; it only connects out to NATS and the external service.
 - No probes, because it has no HTTP endpoint. It reconnects to NATS by itself: it retries every 5 seconds until the first connection succeeds, and then reconnects automatically without a limit on the number of attempts.
 
-`manifests/kustomization.yaml` makes the directory usable as a base. It is included in `../overlays/staging` and `../overlays/production`, but not in `../overlays/gke`: NATS is not installed in GKE, and the GKE workflow does not build the broadcaster image.
+`base/broadcaster/kustomization.yaml` makes the directory usable as a base. It is included in the overlays `staging` and `production`, but not in `gke`, because NATS was never installed in GKE.
 
 ## Logging
 
@@ -102,7 +102,7 @@ Events: `subscribed`, `message_logged`, `message_forwarded`, `forward_failed`, `
 
 ## Deploy to k3d
 
-NATS, the Secrets and the rest of the project are set up as described in `../todo_app/README.md`. The broadcaster is part of both overlays, so Argo CD deploys it together with the rest of each environment. Check the rollout and the mode:
+NATS, the Secrets and the rest of the project are set up as described in the README of Kubernetes1-config. The broadcaster is part of both overlays, so Argo CD deploys it together with the rest of each environment. Check the rollout and the mode:
 
 ```bash
 kubectl rollout status deployment broadcaster-dep -n staging
@@ -144,7 +144,7 @@ kubectl logs -n staging -l app=broadcaster --prefix | grep message_logged
 
 ## Build the image
 
-The images deployed to k3d are built by the release workflows `.github/workflows/project-staging.yaml` and `.github/workflows/project-production.yaml`; see the GitOps section in `../todo_app/README.md`. To build the image locally for testing:
+The images deployed to k3d are built by the release workflows `.github/workflows/project-staging.yaml` and `.github/workflows/project-production.yaml`; see the section Release workflows in `../todo_app/README.md`. To build the image locally for testing:
 
 ```bash
 docker build -t patrick11211/broadcaster:local .

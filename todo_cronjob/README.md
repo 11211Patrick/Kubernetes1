@@ -2,7 +2,7 @@
 
 A CronJob that creates a new todo every hour: `Read <URL>`, where `<URL>` is a random Wikipedia article.
 
-The CronJob runs in the namespace `project`. It does not need its own image; it uses `curlimages/curl` and runs a short shell script.
+The CronJob runs in both environments, the namespaces `staging` and `production`. It does not need its own image; it uses `curlimages/curl` and runs a short shell script. Its Kubernetes manifests are in the repository [Kubernetes1-config](https://github.com/11211Patrick/Kubernetes1-config), in the directory `base/todo-cronjob`.
 
 ## How it works
 
@@ -16,7 +16,7 @@ so failed runs are visible in the Job status and logs.
 
 ## Configuration
 
-The ConfigMap `wiki-todo-config` (`manifests/configmap.yaml`) is passed to the container with `envFrom`:
+The ConfigMap `wiki-todo-config` (`base/todo-cronjob/configmap.yaml` in Kubernetes1-config) is passed to the container with `envFrom`:
 
 | Variable | Description | Value |
 |---|---|---|
@@ -39,20 +39,20 @@ curl -sI https://en.wikipedia.org/wiki/Special:Random | grep -i location
 
 ## Deploy to Kubernetes
 
-The namespace and the todo-backend must be deployed first (see `../todo_backend/README.md`).
+The CronJob is part of both overlays of Kubernetes1-config, so Argo CD deploys it with the rest of each environment; see the README of Kubernetes1-config.
 
 ```bash
-kubectl apply -f manifests/
-kubectl get cronjob -n project
+kubectl get cronjob -n staging
+kubectl get cronjob -n production
 ```
 
 ## Run once without waiting
 
 ```bash
-kubectl create job --from=cronjob/wiki-todo-cronjob wiki-todo-manual -n project
-kubectl get jobs -n project
-kubectl logs job/wiki-todo-manual -n project
-kubectl delete job wiki-todo-manual -n project
+kubectl create job --from=cronjob/wiki-todo-cronjob wiki-todo-manual -n production
+kubectl get jobs -n production
+kubectl logs job/wiki-todo-manual -n production
+kubectl delete job wiki-todo-manual -n production
 ```
 
-The new todo appears at http://localhost:8081.
+The new todo appears in production at http://localhost:8081. The Job is not in the configuration repository, so Argo CD does not manage it; delete it afterwards.

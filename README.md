@@ -1,5 +1,7 @@
 # DevOps with Kubernetes - Exercises
 
+The Kubernetes configuration of the project (todo app, todo backend, CronJobs and broadcaster) is in a separate repository, [Kubernetes1-config](https://github.com/11211Patrick/Kubernetes1-config). This repository contains its code and the workflows that build the images.
+
 - [1.1.](https://github.com/11211Patrick/Kubernetes1/tree/1.1/log_output)
 - [1.2.](https://github.com/11211Patrick/Kubernetes1/tree/1.2/todo_app)
 - [1.3.](https://github.com/11211Patrick/Kubernetes1/tree/1.3/log_output)
@@ -42,3 +44,4 @@
 - [4.7.](https://github.com/11211Patrick/Kubernetes1/tree/4.7/log_output)
 - [4.8.](https://github.com/11211Patrick/Kubernetes1/tree/4.8/todo_app)
 - [4.9.](https://github.com/11211Patrick/Kubernetes1/tree/4.9/todo_app)
+- [4.10.](https://github.com/11211Patrick/Kubernetes1/tree/4.10/todo_app)
