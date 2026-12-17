@@ -6,7 +6,7 @@ on:
       - "*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: project-production
@@ -26,7 +26,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Tag the images with the Git tag, for example patrick11211/todo-app:4.9
+      # Tag the images with the Git tag, for example patrick11211/todo-app:4.10
       - name: Build and publish the images
         run: |-
           docker build --tag "patrick11211/todo-app:$GITHUB_REF_NAME" todo_app
@@ -36,22 +36,30 @@ jobs:
           docker build --tag "patrick11211/broadcaster:$GITHUB_REF_NAME" broadcaster
           docker push "patrick11211/broadcaster:$GITHUB_REF_NAME"
 
+      # The deploy key can read and write only the configuration repository
+      - name: Checkout the configuration
+        uses: actions/checkout@v6
+        with:
+          repository: 11211Patrick/Kubernetes1-config
+          ssh-key: ${{ secrets.CONFIG_REPO_DEPLOY_KEY }}
+          path: config
+
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v3
 
       - name: Use the new images in production
-        working-directory: overlays/production
+        working-directory: config/overlays/production
         run: |-
           kustomize edit set image patrick11211/todo-app=patrick11211/todo-app:$GITHUB_REF_NAME
           kustomize edit set image patrick11211/todo-backend=patrick11211/todo-backend:$GITHUB_REF_NAME
           kustomize edit set image patrick11211/broadcaster=patrick11211/broadcaster:$GITHUB_REF_NAME
 
-      # The production branch is the tagged commit plus this one commit, so production runs exactly the tagged version
-      - name: Push the release to the production branch
-        run: |-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c production
-          git add overlays/production/kustomization.yaml
-          git commit -m "Release $GITHUB_REF_NAME to production"
-          git push --force origin production
+      # Pull before pushing, because the staging workflow may have pushed to the configuration in the meantime
+      - name: Commit to the configuration repository
+        uses: EndBug/add-and-commit@v10
+        with:
+          cwd: config
+          add: "overlays/production/kustomization.yaml"
+          default_author: github_actions
+          message: Release Kubernetes1 ${{ github.ref_name }} to production
+          pull: "--rebase --autostash"

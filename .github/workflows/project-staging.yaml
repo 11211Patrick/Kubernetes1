@@ -8,13 +8,12 @@ on:
       - "todo_app/**"
       - "todo_backend/**"
       - "broadcaster/**"
-      - "!**/manifests/**"
       - "!**/README.md"
       - "!**/*.png"
       - ".github/workflows/project-staging.yaml"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: project-staging
@@ -25,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout the code
         uses: actions/checkout@v6
 
       - name: Login to Docker Hub
@@ -44,20 +43,30 @@ jobs:
           docker build --tag "patrick11211/broadcaster:$GITHUB_SHA" broadcaster
           docker push "patrick11211/broadcaster:$GITHUB_SHA"
 
+      # The deploy key can read and write only the configuration repository
+      - name: Checkout the configuration
+        uses: actions/checkout@v6
+        with:
+          repository: 11211Patrick/Kubernetes1-config
+          ssh-key: ${{ secrets.CONFIG_REPO_DEPLOY_KEY }}
+          path: config
+
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v3
 
       - name: Use the new images in staging
-        working-directory: overlays/staging
+        working-directory: config/overlays/staging
         run: |-
           kustomize edit set image patrick11211/todo-app=patrick11211/todo-app:$GITHUB_SHA
           kustomize edit set image patrick11211/todo-backend=patrick11211/todo-backend:$GITHUB_SHA
           kustomize edit set image patrick11211/broadcaster=patrick11211/broadcaster:$GITHUB_SHA
 
-      # Pull before pushing, because another workflow may have pushed to main in the meantime
-      - name: Commit kustomization.yaml to GitHub
+      # Pull before pushing, because the production workflow may have pushed to the configuration in the meantime
+      - name: Commit to the configuration repository
         uses: EndBug/add-and-commit@v10
         with:
+          cwd: config
           add: "overlays/staging/kustomization.yaml"
-          message: New version of the project released to staging ${{ github.sha }}
+          default_author: github_actions
+          message: Release Kubernetes1@${{ github.sha }} to staging
           pull: "--rebase --autostash"
